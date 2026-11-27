@@ -34,6 +34,7 @@ const MAX_RESPONSE_BYTES = 65_536;
 const WORKER_TIMEOUT_MS = 60_000;
 // Workerの全件phase上限90秒に、制御ロック解放と応答時間を加える。
 const GOOGLE_SYNC_TIMEOUT_MS = 120_000;
+const SCHEDULE_FEATURES_TIMEOUT_MS = 165_000;
 const DEPLOY_TIMEOUT_MS = 300_000;
 const MAX_DEPLOY_OUTPUT_BYTES = 65_536;
 const MAX_DEPLOY_ERROR_CODES = 8;
@@ -631,9 +632,10 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
       headers,
       redirect: "error",
       signal: AbortSignal.timeout(
-        method === "POST" &&
-        (scheduleFeatures || route === "/sync/all" || ["", "/full", "/notion-query", "/notion-create", "/notion-writeback", "/boundary", "/matrix", "/all", "/http", "/watch", "/watch/trigger", "/advance", "/verify", "/cleanup"].some(suffix => route === `${SCENARIO_ROUTES.google_sync}${suffix}`))
-          ? GOOGLE_SYNC_TIMEOUT_MS : WORKER_TIMEOUT_MS,
+        scheduleFeatures ? SCHEDULE_FEATURES_TIMEOUT_MS
+          : method === "POST" &&
+            (route === "/sync/all" || ["", "/full", "/notion-query", "/notion-create", "/notion-writeback", "/boundary", "/matrix", "/all", "/http", "/watch", "/watch/trigger", "/advance", "/verify", "/cleanup"].some(suffix => route === `${SCENARIO_ROUTES.google_sync}${suffix}`))
+            ? GOOGLE_SYNC_TIMEOUT_MS : WORKER_TIMEOUT_MS,
       ),
     });
   } catch (error) {
@@ -778,6 +780,11 @@ export function isGoogleSyncRecoveryStage(owner) {
   return ["working", "ready", "cleanup"].includes(owner?.stage) ||
     (owner?.stage === "verified" && owner.stages?.watch_shared_step_0 === 200 &&
       owner.stages?.watch_shared_step_3 !== 200);
+}
+
+
+export function isScheduleFeaturesRecoveryStage(owner) {
+  return ["preparing", ...SCHEDULE_FEATURE_PHASES.slice(0, -1)].includes(owner?.stage);
 }
 
 
@@ -1462,13 +1469,16 @@ export function createE2eMcpServer(options = {}) {
             const googleOwner = status.scenarios.google_sync;
             const googleRecovery = googleOwner?.dirty && googleOwner.run_id === runId &&
               isGoogleSyncRecoveryStage(googleOwner);
-            const target = googleRecovery ? "google_sync" : "discord_delta";
+            const scheduleOwner = status.scenarios.schedule_features;
+            const scheduleRecovery = scheduleOwner?.dirty && scheduleOwner.run_id === runId &&
+              isScheduleFeaturesRecoveryStage(scheduleOwner);
+            const target = googleRecovery ? "google_sync" : scheduleRecovery ? "schedule_features" : "discord_delta";
             const manifest = status.scenarios[target];
             if (!status.ok || status.mode !== "e2e" || !status.e2e_manifest_enabled ||
                 status.orchestrated_writes_enabled !== false || !status.worker_version.present ||
                 status.worker_version.tag !== runId ||
                 status.worker_version.id_sha256 !== previousVersion || !manifest.present ||
-                !manifest.dirty || manifest.run_id !== runId || (!googleRecovery && manifest.stage !== "delta_updated") ||
+                !manifest.dirty || manifest.run_id !== runId || (target === "discord_delta" && manifest.stage !== "delta_updated") ||
                 Object.values(status.services).some((item) => item.dirty) ||
                 Object.entries(status.scenarios).some(([key, item]) => key !== target && item.dirty)) {
               return { ok: false, status: 409, error: "redeploy_checkpoint_mismatch" };

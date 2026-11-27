@@ -3,6 +3,7 @@
 import re
 from datetime import datetime, timedelta, timezone
 from hashlib import sha256
+from types import SimpleNamespace
 from urllib.parse import urlencode
 
 from e2e.e2e_discord_google_probe import _verify_calendar, _verify_guild
@@ -11,6 +12,7 @@ from e2e.e2e_google_probe import _event_collection_url, _event_payload, _google_
 from e2e.e2e_sync_lock_probe import RUN_PATTERN
 from google_auth import get_google_access_token
 from google_schedule_update import google_schedule, set_google_occurrence_schedule
+from state import StateStore
 
 
 _JST = timezone(timedelta(hours=9))
@@ -63,17 +65,22 @@ def _times(start: datetime, end: datetime) -> dict:
             for key, instant in (("start", start), ("end", end))}
 
 
-async def _calendar(env) -> tuple[str, str]:
-    calendar = _env_text(env, "GOOGLE_CALENDAR_ID")
-    if not calendar or calendar.lower() == "primary":
-        raise RuntimeError("schedule_stage_calendar_required")
+async def calendar_token(env) -> str:
+    _require_stage(env)
     try:
-        token = await get_google_access_token(env, None)
+        token = await get_google_access_token(env, StateStore(SimpleNamespace()))
     except Exception:
         token = None
     if not token:
         raise RuntimeError("schedule_stage_calendar_token_unavailable")
-    return _event_collection_url(calendar), token
+    return token
+
+
+async def _calendar(env) -> tuple[str, str]:
+    calendar = _env_text(env, "GOOGLE_CALENDAR_ID")
+    if not calendar or calendar.lower() == "primary":
+        raise RuntimeError("schedule_stage_calendar_required")
+    return _event_collection_url(calendar), await calendar_token(env)
 
 
 def _google_owned(event: dict, event_id: str, run_id: str, *, meeting: bool) -> bool:

@@ -11,6 +11,7 @@ import {
   SCHEDULE_FEATURE_PHASES,
   createE2eMcpServer,
   isGoogleSyncRecoveryStage,
+  isScheduleFeaturesRecoveryStage,
   readAuditEntries,
 } from "./e2e_mcp_server.mjs";
 
@@ -63,6 +64,7 @@ export const COMMANDS = Object.freeze([
   "deploy-and-google-boundary-smoke",
   "deploy-and-google-matrix-smoke",
   "deploy-and-schedule-features-smoke",
+  "deploy-and-schedule-features-recovery",
   "deploy-and-all-sync-smoke",
   "deploy-and-all-http-smoke",
   "deploy-and-watch-shared-smoke",
@@ -112,6 +114,7 @@ const NON_RETRYABLE_CLEANUP_ERRORS = new Set([
   "discord_batch_owner_mismatch",
   "schedule_features_run_mismatch",
   "schedule_features_owner_mismatch",
+  "schedule_features_cleanup_owner_mismatch",
 ]);
 
 
@@ -137,7 +140,7 @@ function sleep(delayMs) {
 
 
 export function selectWorkflowRunId(mode, recoveryRunId = "") {
-  if (["deploy-and-discord-delta-recovery", "deploy-and-google-sync-recovery"].includes(mode)) {
+  if (["deploy-and-discord-delta-recovery", "deploy-and-google-sync-recovery", "deploy-and-schedule-features-recovery"].includes(mode)) {
     if (!RUN_ID_PATTERN.test(recoveryRunId)) {
       throw new E2eWorkflowError("recovery_run_id_invalid");
     }
@@ -536,6 +539,39 @@ export async function runGoogleSyncRecovery(callTool, runId) {
   }
   await runPreflight(callTool, runId);
   return { ok: true, recovered: "google_sync" };
+}
+
+export async function runScheduleFeaturesRecovery(callTool, runId, options = {}) {
+  const service = "schedule_features";
+  const before = await requireTool(callTool, "read_status", { run_id: runId });
+  const owner = before.scenarios?.[service];
+  const otherDirty = (status) => Object.values(status.services ?? {}).some((item) => item.dirty) ||
+    Object.entries(status.scenarios ?? {}).some(([key, item]) => key !== service && item.dirty);
+  if (before.mode !== "e2e" || before.orchestrated_writes_enabled !== false ||
+      before.worker_version?.tag !== runId || !/^[0-9a-f]{64}$/.test(String(before.worker_version.id_sha256 ?? "")) ||
+      !owner?.present || !owner.dirty || owner.run_id !== runId ||
+      !isScheduleFeaturesRecoveryStage(owner) || otherDirty(before)) {
+    throw new E2eWorkflowError("schedule_features_recovery_owner_mismatch");
+  }
+  const deployed = await requireTool(callTool, "deploy_e2e", {
+    run_id: runId, confirmation: `deploy:ie-event-bot-e2e:${runId}`,
+    previous_version_sha256: before.worker_version.id_sha256,
+  });
+  if (!/^[0-9a-f]{64}$/.test(String(deployed.version_sha256 ?? "")) ||
+      deployed.version_sha256 === before.worker_version.id_sha256) {
+    throw new E2eWorkflowError("schedule_features_version_mismatch");
+  }
+  const cleanup = await cleanupServices(callTool, runId, [service], options.cleanup);
+  if (!cleanup.ok) { throw new E2eWorkflowError("schedule_features_recovery_failed"); }
+
+  const after = await readStatusWithRetry(callTool, runId, options.verify);
+  const clean = after.scenarios?.[service];
+  if (after.worker_version?.tag !== runId || after.worker_version.id_sha256 !== deployed.version_sha256 ||
+      !clean?.present || clean.dirty !== false || clean.run_id !== runId || clean.outcome !== "failed_clean" ||
+      clean.stage !== "cleanup" || clean.stages?.schedule_features_cleanup !== 200 || otherDirty(after)) {
+    throw new E2eWorkflowError("schedule_features_recovery_outcome_mismatch");
+  }
+  return { ok: true, recovered: service };
 }
 
 const SYNC_FAULT_CASE_COUNT = 8;
@@ -1384,7 +1420,7 @@ export function touchedServicesFromAudit(entries, runId) {
       entry?.run_id === runId &&
       entry.phase === "start" &&
       (
-        (entry.tool === "cleanup_run" && entry.target === "discord_delta") ||
+        (entry.tool === "cleanup_run" && ["discord_delta", "schedule_features"].includes(entry.target)) ||
         (entry.tool === "seed_fixture" && SERVICES.includes(entry.target)) ||
         (entry.tool === "trigger_sync" && entry.sync_phase !== "inspect" &&
           [
@@ -1551,7 +1587,8 @@ export function e2eCallOptions(name, args) {
   // deploy 300秒 + revision読戻し20回(各60秒) + 待機19回(各3秒) + 応答余裕。
   // SDK既定60秒で呼出しだけが終わり、裏でdeployが継続する状態を避ける。
   if (name === "deploy_e2e") { return { timeout: 1_620_000 }; }
-  if ([args.scenario, args.service].some((name) => ["google_sync", "schedule_features"].includes(name))) {
+  if ([args.scenario, args.service].includes("schedule_features")) { return { timeout: 210_000 }; }
+  if (args.scenario === "google_sync" || args.service === "google_sync") {
     return { timeout: 180_000 };
   }
   return undefined;
@@ -1618,6 +1655,10 @@ async function runCommand(command, runId) {
     }
     if (command === "deploy-and-schedule-features-smoke") {
       await runDeployAndScheduleFeaturesSmoke(callTool, runId);
+      return;
+    }
+    if (command === "deploy-and-schedule-features-recovery") {
+      await runScheduleFeaturesRecovery(callTool, runId);
       return;
     }
     if (command === "deploy-and-notion-writeback-retry-smoke") {

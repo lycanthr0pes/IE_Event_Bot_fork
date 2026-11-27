@@ -37,6 +37,7 @@ on:
           - deploy-and-google-boundary-smoke
           - deploy-and-google-matrix-smoke
           - deploy-and-schedule-features-smoke
+          - deploy-and-schedule-features-recovery
           - deploy-and-google-sync-smoke
           - deploy-and-google-sync-recovery
           - deploy-and-discord-delta-recovery
@@ -291,6 +292,7 @@ jobs:
           inputs.mode == 'deploy-and-google-boundary-smoke' ||
           inputs.mode == 'deploy-and-google-matrix-smoke' ||
           inputs.mode == 'deploy-and-schedule-features-smoke' ||
+          inputs.mode == 'deploy-and-schedule-features-recovery' ||
           inputs.mode == 'deploy-and-google-sync-smoke' ||
           inputs.mode == 'deploy-and-google-sync-recovery' ||
           inputs.mode == 'deploy-and-discord-delta-recovery' ||
@@ -343,6 +345,7 @@ jobs:
           inputs.mode == 'deploy-and-google-boundary-smoke' ||
           inputs.mode == 'deploy-and-google-matrix-smoke' ||
           inputs.mode == 'deploy-and-schedule-features-smoke' ||
+          inputs.mode == 'deploy-and-schedule-features-recovery' ||
           inputs.mode == 'deploy-and-google-sync-smoke' ||
           inputs.mode == 'deploy-and-google-sync-recovery' ||
           inputs.mode == 'deploy-and-discord-delta-recovery' ||

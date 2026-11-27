@@ -2300,6 +2300,32 @@ for (const stage of ["working", "ready", "cleanup"]) {
   });
 }
 
+for (const stage of ["preparing", "rollover"]) {
+  test(`日程変更E2Eは未完了の所有runだけを再deploy: ${stage}`, async () => {
+    let reads = 0;
+    let deploys = 0;
+    await withClient({ env: ENV, auditImpl: async () => {},
+      deployImpl: async () => { deploys += 1; return { ok: true, status: 0 }; },
+      fetchImpl: async () => {
+        const status = redeployStatus();
+        status.scenarios = { schedule_features: { present: true, dirty: true, run_id: RUN_ID, stage } };
+        if (++reads >= 2) { status.worker_version.id_sha256 = "d".repeat(64); }
+        return jsonResponse(status);
+      },
+    }, async client => {
+      const result = parseToolResult(await client.callTool({ name: "deploy_e2e", arguments: {
+        run_id: RUN_ID, confirmation: `deploy:ie-event-bot-e2e:${RUN_ID}`,
+        previous_version_sha256: "c".repeat(64),
+      } }));
+      const expectedDeploy = stage === "preparing";
+      assert.equal(result.ok, expectedDeploy);
+      assert.equal(deploys, expectedDeploy ? 1 : 0);
+      if (expectedDeploy) { assert.equal(result.version_sha256, "d".repeat(64)); }
+      else { assert.equal(result.error, "redeploy_checkpoint_mismatch"); }
+    });
+  });
+}
+
 for (const failure of [null, "final", "nonwatch", "run", "version", "other_dirty", "service_dirty"]) {
   test(`watch検証済みcheckpointの再deploy: ${failure ?? "success"}`, async () => {
     let reads = 0;

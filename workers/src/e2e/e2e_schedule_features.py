@@ -9,8 +9,10 @@ from uuid import uuid4
 from discord_notion_sync import _list_discord_scheduled_events, run_discord_notion_poll_sync
 from e2e.e2e_google_sync_state import digest
 from e2e.e2e_schedule_notion import cleanup_notion, prepare_notion, public_event_ids, read_notion_page, submit_notion_request
-from e2e.e2e_schedule_stage import cleanup_calendar, cleanup_discord, move_calendar_single, owned_messages, read_calendar_event, seed_calendar
-from google_auth import get_google_access_token
+from e2e.e2e_schedule_stage import (
+    calendar_token, cleanup_calendar, cleanup_discord, move_calendar_single,
+    owned_messages, read_calendar_event, seed_calendar,
+)
 from google_calendar_sync import run_google_delta_fetch
 from google_recurring import RECURRING_STATE_KEY
 from jobs import _run_reminder_events
@@ -142,6 +144,7 @@ async def _sync(invoke, env, state, owner, now=None):
 
         return await run_discord_notion_poll_sync(call_env, call_state, event_selector=select_events)
 
+    result = {}
     for attempt in range(4):
         response = await invoke(None, state, "manual", dispatch_env=env, google_fetcher=fetch_owned, discord_runner=poll_owned)
         result = json.loads(await response.text())
@@ -152,6 +155,14 @@ async def _sync(invoke, env, state, owner, now=None):
             return result["notion_schedule"]
         if attempt < 3:
             await asyncio.sleep(2)
+    for name in ("google", "google_apply", "discord_notion", "notion_schedule"):
+        detail = result.get(name) or {}
+        if detail.get("ok") is not True:
+            reason = detail.get("error") or next(iter(detail.get("errors") or []), "")
+            code = str(reason).partition(":")[0]
+            if re.fullmatch(r"[a-z][a-z0-9_]{1,40}", code):
+                raise ScheduleCheckError(f"schedule_features_{name}_{code}")
+            raise ScheduleCheckError(f"schedule_features_{name}_failed")
     raise ScheduleCheckError("schedule_features_sync_incomplete")
 
 
@@ -200,15 +211,13 @@ async def _verify_messages(env, owner, notice, *, normal, meeting):
 
 
 async def _test_phase(phase, env, owner, invoke):
-    token = await get_google_access_token(env, None)
-    _check(bool(token), "google_auth_failed")
-    scenario = _ScenarioEnv(env, owner, token)
+    scenario = _ScenarioEnv(env, owner, await calendar_token(env))
     state = StateStore(scenario)
     first, second, single = (owner[key] for key in ("first_id", "second_id", "single_id"))
     if phase == "initial":
         await _sync(invoke, scenario, state, owner)
-        meeting_page, _ = await _verify_projection(scenario, state, owner, first, *(await _source_dates(env, first)))
-        normal_page, _ = await _verify_projection(scenario, state, owner, single, *(await _source_dates(env, single)))
+        meeting_page, _ = await _verify_projection(scenario, state, owner, first, *(await _source_dates(scenario, first)))
+        normal_page, _ = await _verify_projection(scenario, state, owner, single, *(await _source_dates(scenario, single)))
         _check(set((await state.get_gcal_discord_map()).keys()) == {first, single}, "extra_occurrence")
         _check(set((await state.get_gcal_notion_map())["internal"]) == {first, single}, "extra_notion_occurrence")
         _check(await public_event_ids(env, owner["external_db"]) == {single}, "public_visibility_mismatch")
@@ -217,7 +226,7 @@ async def _test_phase(phase, env, owner, invoke):
     elif phase == "requests":
         desired = {}
         for event_id, page_id in zip((first, single), owner["page_ids"], strict=True):
-            start, end = await _source_dates(env, event_id)
+            start, end = await _source_dates(scenario, event_id)
             desired[event_id] = [start + timedelta(minutes=20), end + timedelta(minutes=20)]
             await submit_notion_request(env, owner["internal_db"], page_id, *(value.isoformat() for value in desired[event_id]))
         detail = await _sync(invoke, scenario, state, owner)
@@ -226,11 +235,11 @@ async def _test_phase(phase, env, owner, invoke):
             await _verify_projection(scenario, state, owner, event_id, *dates, status=DONE)
         await _verify_messages(env, owner, _CHANGED, normal=1, meeting=1)
     elif phase == "conflict":
-        start, end = await _source_dates(env, single)
+        start, end = await _source_dates(scenario, single)
         requested = start + timedelta(minutes=20), end + timedelta(minutes=20)
         actual = start + timedelta(minutes=40), end + timedelta(minutes=40)
         await submit_notion_request(env, owner["internal_db"], owner["page_ids"][1], *(date.isoformat() for date in requested))
-        await move_calendar_single(env, owner["run_id"], single, *actual)
+        await move_calendar_single(scenario, owner["run_id"], single, *actual)
         await _sync(invoke, scenario, state, owner)
         page_id, _ = await _verify_projection(scenario, state, owner, single, *actual, status=CONFLICT)
         page = await read_notion_page(env, page_id)
@@ -238,7 +247,7 @@ async def _test_phase(phase, env, owner, invoke):
         _check((_instant(preserved.get("start")), _instant(preserved.get("end"))) == requested, "conflict_request_lost")
         await _verify_messages(env, owner, _CHANGED, normal=1, meeting=1)
     elif phase == "reminder":
-        start, end = await _source_dates(env, first)
+        start, end = await _source_dates(scenario, first)
         _, event = await _verify_projection(scenario, state, owner, first, start, end)
         probe_now = start - timedelta(hours=24, minutes=1)
         for _ in range(2):
@@ -246,14 +255,14 @@ async def _test_phase(phase, env, owner, invoke):
             _check(isinstance(reply, dict) and reply.get("ok") is True, "reminder_failed")
         await _verify_messages(env, owner, _REMINDER, normal=0, meeting=1)
     elif phase == "rollover":
-        _, end = await _source_dates(env, first)
+        _, end = await _source_dates(scenario, first)
         next_day = end.astimezone(_JST).date() + timedelta(days=1)
         midnight = datetime.combine(next_day, time.min, _JST)
         await _sync(invoke, scenario, state, owner, midnight - timedelta(seconds=1))
         _check(second not in await state.get_gcal_discord_map(), "early_rollover")
         _check(second not in (await state.get_gcal_notion_map())["internal"], "early_notion_rollover")
         await _sync(invoke, scenario, state, owner, midnight)
-        await _verify_projection(scenario, state, owner, second, *(await _source_dates(env, second)))
+        await _verify_projection(scenario, state, owner, second, *(await _source_dates(scenario, second)))
         _check(await public_event_ids(env, owner["external_db"]) == {single}, "rollover_visibility_mismatch")
         await _verify_messages(env, owner, _CREATED, normal=1, meeting=2)
 
@@ -265,6 +274,7 @@ async def _phase(env, store, run_id, phase, invoke):
         _check(not owner or not owner.get("dirty"), "environment_dirty")
         _check(bool(getattr(env, "STATE_KV", None)), "kv_binding_missing")
         _check(not any(await _message_contents(env, {"run_id": run_id})), "notification_fixture_collision")
+        await calendar_token(env)
         owner = {"kind": SERVICE, "version": 1, "dirty": True, "run_id": run_id,
                  "stage": "preparing", "stages": {}, "resource_fingerprints": fingerprints}
         await store.put_e2e_manifest(SERVICE, owner)

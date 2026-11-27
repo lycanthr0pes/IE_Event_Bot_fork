@@ -106,6 +106,7 @@ def _check_workflow(text: str) -> list[str]:
     _expect(errors, text.count("deploy-and-google-boundary-smoke") == 3, "google_boundary_mode_contract_changed")
     _expect(errors, text.count("deploy-and-google-matrix-smoke") == 3, "google_matrix_mode_contract_changed")
     _expect(errors, text.count("deploy-and-schedule-features-smoke") == 3, "schedule_features_mode_contract_changed")
+    _expect(errors, text.count("deploy-and-schedule-features-recovery") == 3, "schedule_features_recovery_contract_changed")
     _expect(errors, text.count("deploy-and-google-full-smoke") == 3, "google_full_mode_contract_changed")
     _expect(errors, text.count("deploy-and-google-sync-smoke") == 3, "google_sync_mode_contract_changed")
     _expect(errors, text.count("deploy-and-google-sync-recovery") == 3, "google_sync_recovery_contract_changed")

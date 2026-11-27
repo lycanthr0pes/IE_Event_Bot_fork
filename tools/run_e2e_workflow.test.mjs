@@ -21,6 +21,7 @@ import {
   runDeployAndSyncFaultsSmoke,
   runDeployAndGoogleSyncSmoke,
   runDeployAndScheduleFeaturesSmoke,
+  runScheduleFeaturesRecovery,
   runGoogleCalendarCheck,
   runDeployAndDiscordKvSmoke,
   runDeployAndDiscordBatchSmoke,
@@ -49,6 +50,46 @@ import {
 
 
 const RUN_ID = "E2E-20260901T000000Z-1234abcd";
+
+for (const failure of [null, "owner", "other_dirty", "outcome"]) {
+  test(`日程変更E2Eの失敗したrunの回収: ${failure ?? "成功"}`, async () => {
+    const mode = "deploy-and-schedule-features-recovery";
+    assert.equal(selectWorkflowRunId(mode, RUN_ID), RUN_ID);
+    assert.throws(() => selectWorkflowRunId(mode, ""), /recovery_run_id_invalid/);
+    let reads = 0;
+    const { calls, callTool } = stateWorkflowFixture({
+      read_status: async () => {
+        const initial = ++reads === 1;
+        return {
+          ok: true, mode: "e2e", orchestrated_writes_enabled: false,
+          worker_version: { tag: RUN_ID, id_sha256: (initial ? "a" : "b").repeat(64) },
+          scenarios: {
+            schedule_features: {
+              present: true, dirty: initial, run_id: failure === "owner" ? "other" : RUN_ID,
+              stage: initial ? "preparing" : "cleanup", outcome: failure === "outcome" ? "passed" : "failed_clean",
+              stages: { schedule_features_cleanup: 200 },
+            },
+            google_sync: { dirty: failure === "other_dirty" },
+          },
+        };
+      },
+      deploy_e2e: async () => ({ ok: true, version_sha256: "b".repeat(64) }),
+    });
+    const task = runScheduleFeaturesRecovery(callTool, RUN_ID);
+    if (failure) {
+      await assert.rejects(task, /schedule_features_recovery_(owner|outcome)_mismatch/);
+    } else {
+      assert.deepEqual(await task, { ok: true, recovered: "schedule_features" });
+    }
+    if (["owner", "other_dirty"].includes(failure)) {
+      assert.deepEqual(calls.map(({ name }) => name), ["read_status"]);
+    } else {
+      assert.deepEqual(calls.map(({ name }) => name), ["read_status", "deploy_e2e", "cleanup_run", "read_status"]);
+      assert.equal(calls[1].args.previous_version_sha256, "a".repeat(64));
+      assert.equal(calls[2].args.confirmation, `cleanup:schedule_features:${RUN_ID}`);
+    }
+  });
+}
 
 for (const failure of [null, "phase", "evidence", "version", "cleanup"]) {
   test(`日程変更E2Eの全段階・回収・証跡の確認: ${failure ?? "成功"}`, async () => {
