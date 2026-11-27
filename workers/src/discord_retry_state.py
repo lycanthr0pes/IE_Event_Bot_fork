@@ -55,6 +55,15 @@ def merge_retry_ops(snapshot_ops: list, queue_ops: list) -> list:
         if old_delivery is None:
             previous["notification"] = new_delivery
             continue
+        if isinstance(old_delivery, dict) and isinstance(new_delivery, dict):
+            old_revision = old_delivery.get("revision", 0)
+            new_revision = new_delivery.get("revision", 0)
+            if (type(old_revision) is int and type(new_revision) is int
+                    and old_revision != new_revision):
+                # 日程変更通知の新しい版は、古いsnapshotの投稿済みIDで戻さない。
+                if new_revision > old_revision:
+                    previous["notification"] = new_delivery
+                continue
         if (
             not isinstance(old_delivery, dict)
             or not isinstance(new_delivery, dict)

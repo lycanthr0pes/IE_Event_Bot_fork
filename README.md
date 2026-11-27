@@ -83,6 +83,16 @@ Google Calendar webhook と Discord Bot を入口にして、差分同期、通�
 
 - `SYNC_ALL_INCLUDE_DISCORD_NOTION=true`
 
+Google カレンダーから同期する繰り返し予定は、シリーズごとに次の1回を Discord と Notion に登録します。開催が終わった日の翌日（日本時間）から、次の回を登録します。登録済みの回の開始・終了日時を変更すると、Discord の作成通知と同じチャンネルへ変更通知を送ります。
+
+### 4.1 Notion からの日程変更
+
+内部イベント DB に「変更後の日時」（日付型）と「反映状態」（ステータス型）を追加し、ステータスに `反映待ち`、`反映中`、`反映済み`、`競合`、`失敗` を用意します。`NOTION_SCHEDULE_REQUESTS_ENABLED=true` で受付を有効にします。
+
+変更後の日時を入力して `反映待ち` にすると、次の全体同期で Google カレンダーの該当予定を更新します。同期済みの Google 起点の単発予定と、現在登録されている繰り返し予定の1回が対象です。「日時」には確定済みの日程が表示されます。時刻付きの予定は開始・終了時刻の両方を指定し、終日予定は開催する最終日を終了日に指定します。
+
+Discord と Notion に反映され、変更通知の処理が終わると `反映済み` になります。`競合` は Google の日時や対象回を見直してから、`失敗` は入力日時を修正してから、もう一度 `反映待ち` にします。`反映中` の申請は Worker が再試行します。日程変更で次に開催される回が入れ替わると、元の Notion ページは通常の同期でアーカイブされます。
+
 ## 5. Cron 実行
 
 `workers/wrangler.jsonc` の既定値:
@@ -156,6 +166,8 @@ Google 認証ソースの優先順:
 - `GCAL_DEDUPE_TTL_SECONDS`: Google webhook 重複抑止レコードの保持秒数
 - `SYNC_DO_LOCK_ENABLED`: Durable Object ロックによる同時実行抑止を有効化
 - `SYNC_DO_LOCK_TTL_SECONDS`: ロック有効時間（秒）
+- `GOOGLE_RECURRING_NEXT_ONLY`: Google の繰り返し予定をシリーズごとに次の1回ずつ同期する。通常 Worker の設定では有効
+- `NOTION_SCHEDULE_REQUESTS_ENABLED`: 内部 DB から Google 予定の日程変更を受け付ける。初期値は `false`。内部 DB の列・選択肢、Discord 同期、KV と Durable Object の排他が必要。繰り返し予定の受付には `GOOGLE_RECURRING_NEXT_ONLY` も必要
 
 ### 7.4 Cron / watch / ジョブ
 - `CRON_ENABLE_SYNC`: cron で `/sync/all` 相当を実行するか
@@ -202,6 +214,11 @@ Google 認証ソースの優先順:
 - `EVENT_CREATE_ROLE_ID`: イベント作成通知時にメンションするロール ID
 - `REMINDER_CHANNEL_ID`: 前日リマインド送信先チャンネル ID
 - `REMINDER_ROLE_ID`: リマインド時にメンションするロール ID
+- `REGULAR_MEETING_CHANNEL_ID`: 名前に「定例会」を含む Discord イベントの作成通知・前日リマインドの送信先チャンネル ID
+
+`REGULAR_MEETING_CHANNEL_ID` を設定すると、定例会の両通知はこのチャンネルを優先します。未設定・空文字・空白のみの場合は、作成通知は `EVENT_CREATE_CHANNEL_ID`、前日リマインドは `REMINDER_CHANNEL_ID` を使います。メンションするロールは、それぞれ既存の `EVENT_CREATE_ROLE_ID`、`REMINDER_ROLE_ID` を使います。
+
+作成通知は設定後に新規検知したイベントが対象です。保存済みスナップショットにある既存イベントへは遡って送信しません。
 
 ## 8. Notion DB 想定スキーマ
 

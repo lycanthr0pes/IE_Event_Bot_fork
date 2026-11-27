@@ -1,0 +1,221 @@
+"""繰返し予定の選出中の一回と、次回への切替時刻を管理する。"""
+
+import hashlib
+import json
+from copy import deepcopy
+from datetime import datetime, timedelta, timezone
+from urllib.parse import quote, urlencode
+
+from google_event_content import google_content_hash
+from google_schedule_update import ScheduleValueError, google_schedule
+
+
+RECURRING_STATE_KEY = "sync:google_recurring"
+_JST = timezone(timedelta(hours=9))
+
+
+class RecurringError(RuntimeError):
+    pass
+
+
+def _parse_instant(value: str) -> datetime:
+    try:
+        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        if parsed.tzinfo is not None:
+            return parsed
+    except (ValueError, TypeError):
+        pass
+    raise RecurringError("google_recurring_time_invalid")
+
+
+def _rfc3339(value: datetime) -> str:
+    return value.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+
+
+def _event_time(event: dict, key: str) -> datetime:
+    part = event.get(key) or {}
+    if part.get("dateTime"):
+        return _parse_instant(str(part["dateTime"]))
+    try:
+        return datetime.strptime(str(part["date"]), "%Y-%m-%d").replace(tzinfo=_JST)
+    except (KeyError, ValueError, TypeError):
+        raise RecurringError("google_recurring_time_invalid") from None
+
+
+def _next_day(value: datetime) -> datetime:
+    local = value.astimezone(_JST)
+    return datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=_JST)
+
+
+def prepare_recurring_state(calendar_id: str, previous) -> tuple[dict, bool]:
+    """Calendarが一致する台帳だけを再利用し、不正な状態では処理を止める。"""
+    if previous is None or (isinstance(previous, dict) and previous.get("calendar_id") != calendar_id):
+        return {"version": 1, "calendar_id": calendar_id, "series": {}}, True
+    if (not isinstance(previous, dict) or previous.get("version") != 1
+            or not isinstance(previous.get("series"), dict)):
+        raise RecurringError("google_recurring_state_invalid")
+    for series_id, entry in previous["series"].items():
+        if (not isinstance(series_id, str) or not series_id or not isinstance(entry, dict)
+                or not isinstance(entry.get("ical_uid"), str) or not entry["ical_uid"]
+                or not isinstance(entry.get("selected_id"), str)
+                or not isinstance(entry.get("content_hash"), str)
+                or not isinstance(entry.get("advance_at"), str)):
+            raise RecurringError("google_recurring_state_invalid")
+        _parse_instant(entry["advance_at"])
+    return deepcopy(previous), False
+
+
+def _new_series(ical_uid: str) -> dict:
+    if not ical_uid:
+        raise RecurringError("google_recurring_ical_uid_missing")
+    return {"ical_uid": ical_uid, "selected_id": "", "content_hash": "", "advance_at": "", "change_hash": ""}
+
+
+def _changes_hash(events: list[dict]) -> str:
+    changes = [{
+        "id": event.get("id"), "updated": event.get("updated"), "etag": event.get("etag"),
+        "status": event.get("status"), "recurrence": event.get("recurrence"),
+        "ical_uid": event.get("iCalUID"),
+        "content_hash": google_content_hash(event),
+    } for event in events]
+    encoded = json.dumps(sorted(changes, key=lambda value: str(value["id"])), sort_keys=True).encode()
+    return hashlib.sha256(encoded).hexdigest()
+
+
+async def _next_instance(
+    calendar_id: str, bearer_token: str, series_id: str, entry: dict,
+    now_utc: datetime, fetch_impl, cancelled_ids: set,
+) -> dict | None:
+    local_day = now_utc.astimezone(_JST).replace(hour=0, minute=0, second=0, microsecond=0)
+    hold_current = bool(entry["selected_id"] and entry["advance_at"]
+                        and now_utc < _parse_instant(entry["advance_at"]))
+    page_token = None
+    seen_tokens = set()
+    while True:
+        params = {
+            "singleEvents": "true", "showDeleted": "false", "orderBy": "startTime",
+            "timeMin": _rfc3339(local_day), "iCalUID": entry["ical_uid"], "maxResults": "2500",
+        }
+        if page_token:
+            params["pageToken"] = page_token
+        url = ("https://www.googleapis.com/calendar/v3/calendars/"
+               f"{quote(calendar_id, safe='')}/events?{urlencode(params)}")
+        response = await fetch_impl(url, {
+            "method": "GET", "headers": {"Authorization": f"Bearer {bearer_token}", "Accept": "application/json"},
+        })
+        status = int(response.status)
+        if status >= 400:
+            raise RecurringError(f"google_recurring_list_failed_{status}")
+        try:
+            data = json.loads(await response.text() or "{}")
+        except (ValueError, TypeError):
+            raise RecurringError("google_recurring_list_invalid") from None
+        if not isinstance(data, dict) or not isinstance(data.get("items", []), list):
+            raise RecurringError("google_recurring_list_invalid")
+        for event in data.get("items", []):
+            if not isinstance(event, dict):
+                raise RecurringError("google_recurring_list_invalid")
+            if (event.get("recurringEventId") != series_id or event.get("status") == "cancelled"
+                    or event.get("id") in cancelled_ids):
+                continue
+            if not isinstance(event.get("id"), str) or not event["id"]:
+                raise RecurringError("google_recurring_list_invalid")
+            end = _event_time(event, "end")
+            if _event_time(event, "start") >= end:
+                raise RecurringError("google_recurring_time_invalid")
+            if end <= now_utc and not (hold_current and event["id"] == entry["selected_id"]):
+                continue
+            return event
+        page_token = data.get("nextPageToken")
+        if not page_token:
+            return None
+        if not isinstance(page_token, str) or page_token in seen_tokens:
+            raise RecurringError("google_recurring_list_invalid")
+        seen_tokens.add(page_token)
+
+
+async def select_recurring_events(
+    calendar_id: str, bearer_token: str, candidate: dict, events: list[dict],
+    *, now_utc: datetime, fetch_impl,
+) -> tuple[list[dict], dict, list[str]]:
+    """通常予定と選出回の変更だけを返し、保存は呼出元の適用成功後へ委ねる。"""
+    series = candidate["series"]
+    incoming: dict[str, list[dict]] = {}
+    selected_events = []
+    cancelled_ids = set()
+    retired_series = {
+        str(event.get("id") or "") for event in events if not event.get("recurringEventId")
+        and (event.get("status") == "cancelled" or (event.get("id") in series and not event.get("recurrence")))
+    }
+    cancelled_occurrences = {
+        event.get("id") for event in events if event.get("recurringEventId") and event.get("status") == "cancelled"
+    }
+
+    def cancel_selected(series_id: str, entry: dict):
+        selected_id = entry["selected_id"]
+        if selected_id and selected_id not in cancelled_ids:
+            selected_events.append({"id": selected_id, "status": "cancelled", "recurringEventId": series_id})
+            cancelled_ids.add(selected_id)
+
+    # 非展開一覧の順序には依存せず、親の台帳を先に用意する。
+    ordered_events = [event for event in events if not event.get("recurringEventId")]
+    ordered_events.extend(event for event in events if event.get("recurringEventId"))
+    for event in ordered_events:
+        event_id = str((event or {}).get("id") or "")
+        series_id = str((event or {}).get("recurringEventId") or "")
+        if series_id:
+            if series_id in retired_series:
+                continue
+            if series_id not in series:
+                if event.get("status") == "cancelled":
+                    continue
+                series[series_id] = _new_series(str(event.get("iCalUID") or ""))
+            incoming.setdefault(series_id, []).append(event)
+            if event.get("status") == "cancelled" and event_id == series[series_id]["selected_id"]:
+                cancel_selected(series_id, series[series_id])
+            continue
+        if event.get("recurrence") or event_id in series:
+            if event.get("status") == "cancelled" or not event.get("recurrence"):
+                old = series.pop(event_id, None)
+                if old:
+                    cancel_selected(event_id, old)
+                if event.get("status") != "cancelled":
+                    selected_events.append(event)
+            else:
+                if event_id not in series:
+                    series[event_id] = _new_series(str(event.get("iCalUID") or ""))
+                elif event.get("iCalUID"):
+                    series[event_id]["ical_uid"] = str(event["iCalUID"])
+                incoming.setdefault(event_id, []).append(event)
+            continue
+        selected_events.append(event)
+
+    for series_id, entry in series.items():
+        changes = _changes_hash(incoming[series_id]) if series_id in incoming else entry.get("change_hash", "")
+        dirty = changes != entry.get("change_hash", "")
+        due = not entry["advance_at"] or now_utc >= _parse_instant(entry["advance_at"])
+        missing_schedule = bool(entry["selected_id"] and not entry.get("schedule"))
+        if not dirty and not due and not missing_schedule:
+            continue
+        selected = await _next_instance(
+            calendar_id, bearer_token, series_id, entry, now_utc, fetch_impl, cancelled_occurrences,
+        )
+        old_id = entry["selected_id"]
+        new_id = str((selected or {}).get("id") or "")
+        if old_id != new_id and not due:
+            cancel_selected(series_id, entry)
+        if selected is None:
+            entry.update(selected_id="", content_hash="", advance_at=_rfc3339(_next_day(now_utc)), change_hash=changes, schedule=None)
+            continue
+        content_hash = google_content_hash(selected)
+        try:
+            schedule = google_schedule(selected)
+        except ScheduleValueError:
+            raise RecurringError("google_recurring_schedule_invalid") from None
+        if old_id != new_id or content_hash != entry["content_hash"]:
+            selected_events.append(selected)
+        # Googleのendは排他的なため、ぴったり0時終了も前日の開催として扱う。
+        advance_at = _next_day(_event_time(selected, "end") - timedelta(microseconds=1))
+        entry.update(selected_id=new_id, content_hash=content_hash, advance_at=_rfc3339(advance_at), change_hash=changes, schedule=schedule)
+
+    return selected_events, candidate, [entry["selected_id"] for entry in series.values() if entry["selected_id"]]

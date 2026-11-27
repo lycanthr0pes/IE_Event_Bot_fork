@@ -21,6 +21,56 @@ import {
 
 const RUN_ID = "E2E-20260901T000000Z-1234abcd";
 
+test("日程変更E2Eは固定段階にrunと版を渡し回収を監査する", async () => {
+  const calls = [], audit = [];
+  const version = "f".repeat(64);
+  await withClient({ env: ENV, auditImpl: async (entry) => audit.push(entry),
+    fetchImpl: async (url, options) => {
+      const path = new URL(url).pathname;
+      const stage = path.split("/").at(-1);
+      calls.push({ path, method: options.method, headers: options.headers });
+      return jsonResponse({ ok: true, run_id: RUN_ID, stage, dirty: stage !== "cleanup" });
+    },
+  }, async (client) => {
+    const sync = async (sync_phase, version_sha256 = version, scenario = "schedule_features") =>
+      parseToolResult(await client.callTool({ name: "trigger_sync", arguments: {
+        run_id: RUN_ID, scenario, sync_phase, version_sha256,
+      } }));
+    assert.equal((await sync("advance")).error, "sync_phase_forbidden");
+    assert.equal((await sync("initial", version, "google_sync")).error, "sync_phase_forbidden");
+    assert.equal(calls.length, 0);
+    for (const phase of ["prepare", "initial", "requests", "conflict", "reminder", "rollover"]) {
+      assert.equal((await sync(phase)).execution_status, phase);
+      assert.equal(calls.at(-1).path, `/admin/e2e/schedule-features/${phase}`);
+      assert.equal(calls.at(-1).method, "POST");
+      assert.equal(calls.at(-1).headers["X-E2E-Run-ID"], RUN_ID);
+      assert.equal(calls.at(-1).headers["X-E2E-Version-Tag"], RUN_ID);
+      assert.equal(calls.at(-1).headers["X-E2E-Version-ID-SHA256"], version);
+      assert.equal(audit.at(-1).sync_phase, phase);
+    }
+    const cleaned = parseToolResult(await client.callTool({ name: "cleanup_run", arguments: {
+      run_id: RUN_ID, service: "schedule_features", confirmation: `cleanup:schedule_features:${RUN_ID}`,
+    } }));
+    assert.equal(cleaned.execution_status, "cleanup");
+    assert.equal(cleaned.dirty, false);
+    assert.equal(calls.at(-1).path, "/admin/e2e/schedule-features/cleanup");
+    assert.equal(calls.at(-1).headers["X-E2E-Version-Tag"], undefined);
+    assert.equal(audit.at(-1).target, "schedule_features");
+  });
+});
+
+test("日程変更E2Eは異なる段階の成功応答を拒否する", async () => {
+  await withClient({ env: ENV, auditImpl: async () => {}, fetchImpl: async () =>
+    jsonResponse({ ok: true, run_id: RUN_ID, stage: "initial", dirty: true }),
+  }, async (client) => {
+    const result = parseToolResult(await client.callTool({ name: "trigger_sync", arguments: {
+      run_id: RUN_ID, scenario: "schedule_features", sync_phase: "prepare", version_sha256: "f".repeat(64),
+    } }));
+    assert.equal(result.ok, false);
+    assert.equal(result.error, "schedule_features_phase_mismatch");
+  });
+});
+
 test("通常Q&Aの固定phaseへrunとrevisionを渡す", async () => {
   const calls = [];
   await withClient({ env: ENV, auditImpl: async () => {}, fetchImpl: async (url, options) => {

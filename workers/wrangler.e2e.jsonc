@@ -57,6 +57,7 @@
 		]
 	},
 	"vars": {
+		"E2E_SCHEDULE_FEATURES_ENABLED": "true",
 		"E2E_GOOGLE_CRUD_ENABLED": "true",
 		"E2E_DISCORD_CRUD_ENABLED": "true",
 		"E2E_NOTION_CRUD_ENABLED": "true",

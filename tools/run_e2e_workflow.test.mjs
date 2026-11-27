@@ -20,6 +20,7 @@ import {
   runDeployAndSyncLockSmoke,
   runDeployAndSyncFaultsSmoke,
   runDeployAndGoogleSyncSmoke,
+  runDeployAndScheduleFeaturesSmoke,
   runGoogleCalendarCheck,
   runDeployAndDiscordKvSmoke,
   runDeployAndDiscordBatchSmoke,
@@ -48,6 +49,56 @@ import {
 
 
 const RUN_ID = "E2E-20260901T000000Z-1234abcd";
+
+for (const failure of [null, "phase", "evidence", "version", "cleanup"]) {
+  test(`日程変更E2Eの全段階・回収・証跡の確認: ${failure ?? "成功"}`, async () => {
+    const stages = ["prepare", "initial", "requests", "conflict", "reminder", "rollover"];
+    const version = { tag: RUN_ID, id_sha256: "a".repeat(64) };
+    const { calls, callTool } = stateWorkflowFixture({
+      preflight: async () => ({ ok: true, e2e_status: {
+        worker_version: failure === "version" ? { ...version, tag: "other" } : version,
+        scenario_routes_enabled: { schedule_features: true },
+      } }),
+      trigger_sync: async ({ sync_phase }) => failure === "phase" && sync_phase === "requests"
+        ? { ok: false, error: "schedule_features_request_failed" }
+        : { ok: true, run_id: RUN_ID, status: 200, dirty: true, execution_status: sync_phase },
+      cleanup_run: async () => ({ ok: failure !== "cleanup", error: "schedule_features_cleanup_failed" }),
+      read_status: async () => ({
+        ok: true, worker_version: version, services: {}, scenarios: {
+          schedule_features: {
+            present: true, run_id: RUN_ID, dirty: false, outcome: "passed", stage: "cleanup",
+            stages: Object.fromEntries([...stages, "cleanup"].map((phase) => [
+              `schedule_features_${phase}`, failure === "evidence" && phase === "conflict" ? null : 200,
+            ])),
+          },
+        },
+      }),
+    }, "schedule_features");
+    const expectedError = {
+      phase: "schedule_features_request_failed", evidence: "schedule_features_outcome_failed",
+      version: "schedule_features_version_mismatch", cleanup: "cleanup_run_failed",
+    };
+    const task = runDeployAndScheduleFeaturesSmoke(callTool, RUN_ID, { cleanup: { attempts: 1 } });
+    if (failure) {
+      await assert.rejects(task, (error) => error.code === expectedError[failure]);
+    } else {
+      assert.deepEqual(await task, { ok: true, scenarios: ["schedule_features"] });
+    }
+    const operations = calls.filter(({ name }) => name === "trigger_sync");
+    assert.deepEqual(operations.map(({ args }) => args.sync_phase),
+      failure === "version" ? [] : failure === "phase" ? stages.slice(0, 3) : stages);
+    assert.ok(operations.every(({ args }) => args.scenario === "schedule_features" &&
+      args.run_id === RUN_ID && args.version_sha256 === version.id_sha256));
+    assert.deepEqual(calls.filter(({ name }) => name === "cleanup_run").map(({ args }) => args),
+      failure === "version" ? [] : [{
+        run_id: RUN_ID, service: "schedule_features", confirmation: `cleanup:schedule_features:${RUN_ID}`,
+      }]);
+    assert.equal(COMMANDS.includes("deploy-and-schedule-features-smoke"), true);
+    assert.deepEqual(touchedServicesFromAudit(operations.map(({ name, args }) => ({
+      run_id: RUN_ID, phase: "start", tool: name, target: args.scenario, sync_phase: args.sync_phase,
+    })), RUN_ID), failure === "version" ? [] : ["schedule_features"]);
+  });
+}
 
 for (const failure of [null, "notify", "missing_stage"]) {
   test(`通常Q&Aの段階実行・読戻し・回収: ${failure}`, async () => {

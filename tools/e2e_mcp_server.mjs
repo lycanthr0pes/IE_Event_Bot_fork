@@ -40,6 +40,16 @@ const MAX_DEPLOY_ERROR_CODES = 8;
 const DEPLOY_VERIFY_ATTEMPTS = 20;
 const DEPLOY_VERIFY_INTERVAL_MS = 3_000;
 
+export const SCHEDULE_FEATURE_PHASES = Object.freeze([
+  "prepare", "initial", "requests", "conflict", "reminder", "rollover",
+]);
+const SYNC_PHASES = Object.freeze([
+  "run", "prepare_full", "prepare_notion_query", "prepare_notion_create",
+  "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all",
+  "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect",
+  "advance", "resume", ...SCHEDULE_FEATURE_PHASES,
+]);
+
 const SERVICE_ROUTES = Object.freeze({
   google: "/admin/e2e/google-crud",
   discord: "/admin/e2e/discord-crud",
@@ -57,6 +67,7 @@ const SCENARIO_ROUTES = Object.freeze({
   sync_lock: "/admin/e2e/sync-lock",
   sync_faults: "/admin/e2e/sync-faults",
   google_sync: "/admin/e2e/google-sync",
+  schedule_features: "/admin/e2e/schedule-features",
   google_discord: "/admin/e2e/google-discord-sync",
   google_notion: "/admin/e2e/google-notion-sync",
   qa_notification: "/admin/e2e/qa-notification",
@@ -81,6 +92,7 @@ const CLEANUP_ROUTES = Object.freeze({
   sync_lock: "/admin/e2e/sync-lock/cleanup",
   sync_faults: "/admin/e2e/sync-faults/cleanup",
   google_sync: "/admin/e2e/google-sync/cleanup",
+  schedule_features: "/admin/e2e/schedule-features/cleanup",
   google_discord: "/admin/e2e/google-discord-sync/cleanup",
   google_notion: "/admin/e2e/google-notion-sync/cleanup",
   qa_notification: "/admin/e2e/qa-notification/cleanup",
@@ -162,6 +174,7 @@ const scenarioField = z.enum([
   "sync_lock",
   "sync_faults",
   "google_sync",
+  "schedule_features",
   "google_discord",
   "google_notion",
 ]);
@@ -180,6 +193,7 @@ const cleanupTargetField = z.enum([
   "sync_lock",
   "sync_faults",
   "google_sync",
+  "schedule_features",
   "google_discord",
   "google_notion",
   "qa_notification",
@@ -325,7 +339,7 @@ function versionEvidence(value) {
 
 
 function sanitizeExecutionStatus(value) {
-  return ["calendar_empty", "calendar_active", "calendar_deleted", "calendar_mixed", "partial", "prepared", "pending", "updated", "drained", "deleted", "retry_pending", "retried", "retry_drained", "already_completed"].includes(value) ? value : null;
+  return ["calendar_empty", "calendar_active", "calendar_deleted", "calendar_mixed", "partial", "prepared", "pending", "updated", "drained", "deleted", "retry_pending", "retried", "retry_drained", "already_completed", ...SCHEDULE_FEATURE_PHASES, "cleanup"].includes(value) ? value : null;
 }
 
 
@@ -483,7 +497,7 @@ export async function appendAuditEntry(entry) {
     run_id: entry.run_id,
     tool: entry.tool,
     target: entry.target,
-    sync_phase: ["run", "prepare", "prepare_full", "prepare_notion_query", "prepare_notion_create", "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all", "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect", "advance", "resume"].includes(entry.sync_phase) ? entry.sync_phase : null,
+    sync_phase: SYNC_PHASES.includes(entry.sync_phase) ? entry.sync_phase : null,
     phase: entry.phase,
     ok: Boolean(entry.ok),
     status: Number.isInteger(entry.status) ? entry.status : null,
@@ -542,7 +556,7 @@ export async function readAuditEntries(runId) {
           run_id: runId,
           tool: entry.tool,
           target: entry.target,
-          sync_phase: ["run", "prepare", "prepare_full", "prepare_notion_query", "prepare_notion_create", "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all", "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect", "advance", "resume"].includes(entry.sync_phase) ? entry.sync_phase : null,
+          sync_phase: SYNC_PHASES.includes(entry.sync_phase) ? entry.sync_phase : null,
           phase: entry.phase,
           ok: entry.ok === true,
           status: Number.isInteger(entry.status) ? entry.status : null,
@@ -601,7 +615,8 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
   if (runId) {
     headers["X-E2E-Run-ID"] = runId;
   }
-  if (method === "POST" && (route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
+  const scheduleFeatures = route.startsWith(`${SCENARIO_ROUTES.schedule_features}/`);
+  if (method === "POST" && (scheduleFeatures || route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
       !route.endsWith("/cleanup")) {
     headers["X-E2E-Version-Tag"] = runId;
     if (versionSha256) {
@@ -617,7 +632,7 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
       redirect: "error",
       signal: AbortSignal.timeout(
         method === "POST" &&
-        (route === "/sync/all" || ["", "/full", "/notion-query", "/notion-create", "/notion-writeback", "/boundary", "/matrix", "/all", "/http", "/watch", "/watch/trigger", "/advance", "/verify", "/cleanup"].some(suffix => route === `${SCENARIO_ROUTES.google_sync}${suffix}`))
+        (scheduleFeatures || route === "/sync/all" || ["", "/full", "/notion-query", "/notion-create", "/notion-writeback", "/boundary", "/matrix", "/all", "/http", "/watch", "/watch/trigger", "/advance", "/verify", "/cleanup"].some(suffix => route === `${SCENARIO_ROUTES.google_sync}${suffix}`))
           ? GOOGLE_SYNC_TIMEOUT_MS : WORKER_TIMEOUT_MS,
       ),
     });
@@ -746,6 +761,16 @@ function sanitizeOperation(response, runId) {
         ? `worker_${executionStatus}`
         : safeErrorCode(payload.error, response.error),
   };
+}
+
+
+function validateScheduleFeatureOperation(response, result, runId, phase, dirty) {
+  if (response.status !== 200 || response.payload.ok !== true ||
+      response.payload.run_id !== runId || response.payload.stage !== phase ||
+      response.payload.dirty !== dirty) {
+    return { ...result, ok: false, error: "schedule_features_phase_mismatch" };
+  }
+  return { ...result, execution_status: phase };
 }
 
 
@@ -1157,6 +1182,9 @@ function operationRoute(tool, target, syncPhase = "run") {
     return CLEANUP_ROUTES[target] ?? null;
   }
   if (tool === "trigger_sync") {
+    if (target === "schedule_features") {
+      return SCHEDULE_FEATURE_PHASES.includes(syncPhase) ? `${SCENARIO_ROUTES.schedule_features}/${syncPhase}` : null;
+    }
     if (target === "google_sync" && syncPhase === "inspect") {
       return `${SCENARIO_ROUTES.google_sync}/inspect`;
     }
@@ -1368,7 +1396,7 @@ export function createE2eMcpServer(options = {}) {
         unowned_writes_blocked: status.orchestrated_writes_enabled === false,
         routes: Object.values(status.routes_enabled).every((enabled) => enabled === true),
         scenario_routes: Object.entries(status.scenario_routes_enabled).every(
-          ([name, enabled]) => ["google_sync", "sync_faults", "sync_lock", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(name) || enabled === true,
+          ([name, enabled]) => ["google_sync", "schedule_features", "sync_faults", "sync_lock", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(name) || enabled === true,
         ),
         required_envs: REQUIRED_ENV_KEYS.every((key) => status.required_envs[key] === true),
         google_auth:
@@ -1533,7 +1561,7 @@ export function createE2eMcpServer(options = {}) {
       description: "所有資源限定の適用とcleanupを行う。Discord差分はprepareで準備しadvanceで更新後に保存しresumeで完了する。",
       inputSchema: {
         run_id: runIdField, scenario: scenarioField,
-        sync_phase: z.enum(["run", "prepare", "prepare_full", "prepare_notion_query", "prepare_notion_create", "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all", "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect", "advance", "resume"]).default("run"),
+        sync_phase: z.enum(SYNC_PHASES).default("run"),
         version_sha256: z.string().regex(/^[0-9a-f]{64}$/).optional(),
         response_mode: z.enum(["read", "discard_after_headers"]).default("read"),
       },
@@ -1548,10 +1576,12 @@ export function createE2eMcpServer(options = {}) {
       if (responseMode !== "read" && (scenario !== "discord_delta" || syncPhase !== "advance" || !versionSha256)) {
         return toolResult({ ok: false, error: "response_mode_forbidden" }, true);
       }
-      if ((["prepare_full", "prepare_notion_query", "prepare_notion_create", "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all", "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect"].includes(syncPhase) && scenario !== "google_sync") ||
+      if ((scenario === "schedule_features" && (!SCHEDULE_FEATURE_PHASES.includes(syncPhase) || !versionSha256)) ||
+          (scenario !== "schedule_features" && SCHEDULE_FEATURE_PHASES.slice(1).includes(syncPhase)) ||
+          (["prepare_full", "prepare_notion_query", "prepare_notion_create", "prepare_notion_writeback", "prepare_boundary", "prepare_matrix", "prepare_all", "prepare_http", "prepare_webhook", "webhook_trigger", "http_advance", "inspect"].includes(syncPhase) && scenario !== "google_sync") ||
           (["sync_lock", "discord_state", "discord_kv"].includes(scenario) && (!["run", "prepare", "resume"].includes(syncPhase) || versionSha256)) ||
           (["google_sync", "sync_faults", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(scenario) && versionSha256) ||
-          (!["google_sync", "sync_faults", "sync_lock", "discord_delta", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(scenario) && (syncPhase !== "run" || versionSha256))) {
+          (!["google_sync", "schedule_features", "sync_faults", "sync_lock", "discord_delta", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(scenario) && (syncPhase !== "run" || versionSha256))) {
         return toolResult({ ok: false, error: "sync_phase_forbidden" }, true);
       }
       const result = await runAudited(
@@ -1569,13 +1599,16 @@ export function createE2eMcpServer(options = {}) {
           );
           // 両経路の409 version拒否は所有manifest・外部書込みに到達する前に返る。
           // 応答不明の通信失敗や通常の処理失敗は再送しない。
-          for (let attempt = 1; ["discord_delta", "google_sync"].includes(scenario) && attempt < DEPLOY_VERIFY_ATTEMPTS &&
+          for (let attempt = 1; ["discord_delta", "google_sync", "schedule_features"].includes(scenario) && attempt < DEPLOY_VERIFY_ATTEMPTS &&
                response.status === 409 && response.payload.error === "worker_version_mismatch"; attempt += 1) {
             await delayImpl(DEPLOY_VERIFY_INTERVAL_MS);
             response = await workerRequest(config, operationRoute("trigger_sync", scenario, syncPhase),
               "POST", runId, fetchImpl, versionSha256, responseMode);
           }
           const sanitized = sanitizeOperation(response, runId);
+          if (sanitized.ok && scenario === "schedule_features") {
+            return validateScheduleFeatureOperation(response, sanitized, runId, syncPhase, true);
+          }
           if (sanitized.ok && ["discord_batch", "discord_batch_google", "discord_batch_notification"].includes(scenario) &&
               (response.payload.dirty !== true || (syncPhase === "resume"
                 ? !(scenario === "discord_batch_notification"
@@ -1925,7 +1958,10 @@ export function createE2eMcpServer(options = {}) {
             runId,
             fetchImpl,
           );
-          return sanitizeOperation(response, runId);
+          const sanitized = sanitizeOperation(response, runId);
+          return sanitized.ok && service === "schedule_features"
+            ? validateScheduleFeatureOperation(response, sanitized, runId, "cleanup", false)
+            : sanitized;
         },
       );
       return toolResult(result, !result.ok);
