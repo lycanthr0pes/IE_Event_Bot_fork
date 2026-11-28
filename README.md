@@ -23,6 +23,10 @@ Google Calendar webhook と Discord Bot を入口にして、差分同期、通�
 - Notion イベントページの自動アーカイブ
 - まとめ実行ジョブ（`/jobs/run-all`）
 
+### 1.4 Discord カレンダー
+
+- `/calendar` で月間の予定と日別の詳細を表示
+
 ## 2. アーキテクチャ概要
 
 主要実装は `workers/` 配下です。
@@ -47,12 +51,18 @@ Google Calendar webhook と Discord Bot を入口にして、差分同期、通�
 
 ## 3. エンドポイント一覧
 
-`GET /health` だけが認証なしで利用できます。同期、管理、ジョブ API は常に `Authorization: Bearer <INTERNAL_API_TOKEN>` を要求し、Secret が未設定でも `401` で拒否します。`POST /gcal/webhook` は別系統の `X-Goog-Channel-Token` を検証します。
+`GET /health` と、公開設定を有効にした `GET /calendar` は認証なしで利用できます。同期、管理、ジョブ API は常に `Authorization: Bearer <INTERNAL_API_TOKEN>` を要求し、Secret が未設定でも `401` で拒否します。`POST /gcal/webhook` は `X-Goog-Channel-Token`、`POST /discord/interactions` は Discord のリクエスト署名を検証します。
 
 - `GET /health`
   - ヘルス確認
 - `POST /gcal/webhook`
   - Google webhook 受信。`X-Goog-Channel-Token` を検証後、Durable Object（利用不可時は KV）で重複通知を抑止
+- `POST /discord/interactions`
+  - `/calendar` と表示中のボタン・日付メニューを処理
+- `GET /calendar`
+  - 外部公開対象の予定を表示
+- `GET /`、`GET /activity`
+  - Discord Activity 有効時に、署名付きプロキシ経由で内部イベント DB の予定を表示
 - `GET|POST /sync/all` (`/gcal/sync` はエイリアス)
   - 全体同期ディスパッチ
 - `GET|POST /sync/discord-notion`
@@ -92,6 +102,35 @@ Google カレンダーから同期する繰り返し予定は、シリーズご�
 変更後の日時を入力して `反映待ち` にすると、次の全体同期で Google カレンダーの該当予定を更新します。同期済みの Google 起点の単発予定と、現在登録されている繰り返し予定の1回が対象です。「日時」には確定済みの日程が表示されます。時刻付きの予定は開始・終了時刻の両方を指定し、終日予定は開催する最終日を終了日に指定します。
 
 Discord と Notion に反映され、変更通知の処理が終わると `反映済み` になります。`競合` は Google の日時や対象回を見直してから、`失敗` は入力日時を修正してから、もう一度 `反映待ち` にします。`反映中` の申請は Worker が再試行します。日程変更で次に開催される回が入れ替わると、元の Notion ページは通常の同期でアーカイブされます。
+
+### 4.2 Discord のカレンダー表示
+
+`/calendar 年:2026 月:11` を実行すると、本人だけが見られる月間カレンダーが開きます。指定範囲は年が1900〜9998、月が1〜12です。年・月を省略した場合は、それぞれ日本時間の現在年・現在月を使います。前月・今月・翌月への切り替えと更新ができ、予定がある日を選ぶと件名、日時、場所、紐付いている Discord イベントへのリンクを確認できます。「予定なし」と取得エラーは別々に表示します。
+
+表示元は Notion の内部イベント DB（`NOTION_EVENT_INTERNAL_ID`）です。対象サーバーでコマンドを実行できるチャンネルなら、定例会を含む登録済みの予定を確認できます。月の移動と日付選択は Discord 内のボタンとメニューで操作できます。同期元での日程変更は、内部 DB の「日時」に反映された時点で表示に反映されます。
+
+1. 対象サーバーに Bot をインストールします。アプリのインストールには `applications.commands` スコープが必要で、`bot` スコープに含まれます。[Discord のコマンド認可](https://docs.discord.com/developers/interactions/application-commands#authorizing-your-application)
+2. Discord Developer Portal の **General Information** で確認した **Public Key** を、対象 Worker のデプロイ設定で `DISCORD_APPLICATION_PUBLIC_KEY` に設定します。Worker は既存の `DISCORD_GUILD_ID` を対象サーバーに使います。公開キーが空の場合は受付が無効です。[Discord のアプリ設定](https://docs.discord.com/developers/quick-start/getting-started)
+3. Worker 反映後、同じ Discord アプリの **Interactions Endpoint URL** を `https://<worker-domain>/discord/interactions` に設定します。[Discord のエンドポイント設定](https://docs.discord.com/developers/interactions/overview#setting-up-an-endpoint)
+4. 実行環境に同じアプリの **Application ID** を `DISCORD_APPLICATION_ID` として設定し、`DISCORD_TOKEN` と `DISCORD_GUILD_ID` を渡してリポジトリルートで登録します。この操作は対象サーバーの `/calendar` を新規登録または更新します。[Discord のサーバー限定コマンド登録](https://docs.discord.com/developers/interactions/application-commands#create-guild-application-command)
+
+   ```bash
+   node tools/register_discord_calendar.mjs
+   ```
+
+### 4.3 カレンダーの専用画面
+
+`https://<worker-domain>/calendar` からログインなしで月間カレンダーを開けます。Activity を設定していない場合、Discord の `/calendar` にある「カレンダーを開く」からもアクセスできます。日付を押すと、Notion の外部公開用データベースにあるその日の予定を表示します。
+
+対象 Worker の `DISCORD_CALENDAR_ORIGIN` に配信先の HTTPS オリジン、`NOTION_EVENT_ID` に外部公開用データベース ID を設定します。読み取りには既存の `NOTION_TOKEN` を使います。表示するのは外部公開用データベースの件名・日時・場所です。定例会の閲覧には Discord 内の `/calendar` を使います。
+
+### 4.4 Discord Activity のカレンダー
+
+`/calendar` の「カレンダーを開く」で、Discord アプリ内に当月のカレンダーが開きます。7列の日付を押すと Notion の内部イベント DB（`NOTION_EVENT_INTERNAL_ID`）の予定を同じ画面に表示します。Activity を起動できる利用者に内部予定を表示し、追加のログインやサーバーのメンバー照会は行いません。
+
+1. Discord Developer Portal で、`/calendar` と同じアプリの **Enable Activities** とプロキシ署名（**Proxy Authentication**）を有効にします。[起動と URL Mapping](https://docs.discord.com/developers/activities/building-an-activity#step-4-running-your-app-in-discord)・[プロキシ署名の仕様](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#validating-proxy-request-headers)
+2. **URL Mappings** でプレフィックス `/` のターゲットに Worker のホスト名を指定します。
+3. Worker に `DISCORD_APPLICATION_ID`、同じアプリの `DISCORD_APPLICATION_PUBLIC_KEY`、`DISCORD_CALENDAR_ACTIVITY_ENABLED=true` を設定します。予定の取得には既存の `NOTION_TOKEN` と `NOTION_EVENT_INTERNAL_ID` を使います。
 
 ## 5. Cron 実行
 
@@ -214,7 +253,7 @@ Google 認証ソースの優先順:
 - `EVENT_CREATE_ROLE_ID`: イベント作成通知時にメンションするロール ID
 - `REMINDER_CHANNEL_ID`: 前日リマインド送信先チャンネル ID
 - `REMINDER_ROLE_ID`: リマインド時にメンションするロール ID
-- `REGULAR_MEETING_CHANNEL_ID`: 名前に「定例会」を含む Discord イベントの作成通知・前日リマインドの送信先チャンネル ID
+- `REGULAR_MEETING_CHANNEL_ID`: 名前に「定例会」を含む Discord イベントの通知先チャンネル ID
 
 `REGULAR_MEETING_CHANNEL_ID` を設定すると、定例会の両通知はこのチャンネルを優先します。未設定・空文字・空白のみの場合は、作成通知は `EVENT_CREATE_CHANNEL_ID`、前日リマインドは `REMINDER_CHANNEL_ID` を使います。メンションするロールは、それぞれ既存の `EVENT_CREATE_ROLE_ID`、`REMINDER_ROLE_ID` を使います。
 

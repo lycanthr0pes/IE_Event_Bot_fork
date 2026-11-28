@@ -54,6 +54,20 @@ bash -n tools/configure_github_e2e_environment.sh
 
 これらも通信先をテスト代替へ差し替えるか、設定ファイルだけを読む。実 Worker や外部サービスへは接続しない。
 
+## 専用カレンダーのブラウザー E2E
+
+`npm ci` と Chromium の準備後、リポジトリルートで実行する。
+
+```bash
+node --test tools/run_calendar_browser_e2e.mjs
+```
+
+ローカル HTTPS Worker にテスト用の署名を付けた Discord のコマンド要求を送る。通常チャンネルと定例会チャンネルのどちらでも、内部イベント DB の日別予定と定例会が実行者に表示されることを確認する。公開画面では匿名で日付を選び、外部公開用 DB の予定だけが表示されることも確認する。Activity は Discord のフレームと署名付きプロキシを代替し、起動、内部予定の表示、月移動、署名がないアクセスの拒否を確認する。Discord と Notion の API にはテスト用の応答を使う。
+
+実環境の専用画面は、E2E Worker に E2E 用の外部公開データベースと配信先を設定し、ブラウザーから開く。Discord からの導線も確認する場合は、E2E 用 Discord アプリにコマンドを登録する。[Discord のコマンド登録](../README.md#42-discord-のカレンダー表示)・[専用画面の設定](../README.md#43-カレンダーの専用画面)
+
+実環境の Activity は、E2E 用 Discord アプリの Activity 設定と URL Mapping を適用後、E2E サーバー内で起動する。[Discord Activity の設定](../README.md#44-discord-activity-のカレンダー)
+
 ## 2026-11-09の同期・CI回帰
 
 認証欠落、Notion検索失敗、往復同期の由来、PR branchのシェル展開、Calendar変更時のwatch、DOの期限切れdedupeを回帰対象へ追加した。再現テスト、all-sync step 6の通常upsertでのtoken欠落・実Notion400と残件2件の復旧、最終3実行とCPU中断後の回収履歴は[今回の検証記録](e2e/E2E-SYNC-REGRESSIONS-20261109.md)を参照する。6件は対象の有限ケースとして完了した。

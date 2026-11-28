@@ -12,6 +12,9 @@
 | --- | --- |
 | `GET /health` | 公開 |
 | `POST /gcal/webhook` | `X-Goog-Channel-Token` |
+| `POST /discord/interactions` | Discord の Ed25519 署名と署名時刻。カレンダーは設定済みサーバーの利用者に限定 |
+| `GET /calendar` | 設定した HTTPS オリジンで外部公開用 Notion の予定を表示 |
+| Activity の `GET /`、`GET /activity` | Discord Activity プロキシの Ed25519 署名と有効期限 |
 | `/sync/*`、`/gcal/sync` | `_authorized()` |
 | `/admin/*` | `_authorized()` |
 | `/jobs/*` | `_authorized()` |
@@ -23,6 +26,12 @@
 watch 状態には Secret の生値ではなく SHA-256 fingerprint だけを保存し、既存 watch に fingerprint がない場合や token を変更した場合は再登録する。fingerprint からの推測を避けるため、`GCAL_WEBHOOK_TOKEN` は十分長いランダム値とし、fingerprint もログへ出さない。重複抑止、クールダウン、Durable Object ロック、Cloudflare 側のレート制限は多層防御であり、token 検証の代替ではない。
 
 Google watch API のエラー時は、外部応答本文を管理 API 応答や `last_result` へ流さず、HTTP status から作る内部エラーコードだけを返す。これにより、外部サービスが channel token をエラー本文へ反映した場合も保存・再応答しない。
+
+`/discord/interactions` は設定したアプリの公開鍵で、署名時刻と受信本文の組を検証する。設定したサーバーからの `/calendar` には Notion の内部イベント DB の予定を返す。定例会を含むカレンダーは操作した本人に表示し、ボタンとメニューも同じ利用者の操作に限定する。返信用の Interaction token はそのリクエストの返信に使う。
+
+専用画面は認証なしで閲覧できる。Worker は `NOTION_EVENT_ID` に属する公開行のうち、有効な日程がある通常の予定から件名・日時・場所を表示する。内部データベースと同じ ID を設定した場合は公開を無効にする。
+
+Activity は Discord プロキシが署名したペイロードをアプリの公開鍵で検証してから、内部イベント DB の予定を取得する。署名は読み取り専用の予定表示に用いる。署名の有効期限と発行時刻を検証し、応答のキャッシュを無効にする。Activity の表示条件にサーバーのメンバー照会は含めない。
 
 ## シークレット
 

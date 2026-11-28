@@ -169,6 +169,25 @@ class Default(WorkerEntrypoint):
                 return await enqueue(self.env, request)
             return await self._handle_gcal_webhook(request, state)
 
+        if path == "/discord/interactions":
+            from discord_calendar_interactions import handle_calendar_interaction
+
+            payload, status = await handle_calendar_interaction(
+                self.env, getattr(self, "ctx", None), request, method=method,
+            )
+            return _json_response(payload, status=status)
+
+        if path == "/calendar":
+            from discord_calendar_web import serve_calendar_web
+
+            return await serve_calendar_web(self.env, request, method=method)
+
+        if path in ("/", "/activity", "/activity.js", "/activity.css"):
+            from discord_calendar_activity import calendar_activity_enabled, serve_calendar_activity
+
+            if path != "/" or calendar_activity_enabled(self.env):
+                return await serve_calendar_activity(self.env, request, path=path, method=method)
+
         # Q&A 未回答更新通知ジョブを実行
         if path == "/jobs/qa-check":
             if not self._authorized(request):
