@@ -207,6 +207,27 @@ def test_meeting_advances_at_start_time_next_day(monkeypatch, refresh):
     assert [message["channel"] for message in scenario.messages] == ["meeting-channel", "meeting-channel"]
 
 
+def test_earlier_start_advances_without_cancelling_previous_meeting(monkeypatch):
+    scenario = RecurringScenario(monkeypatch)
+    first = occurrence("first", "2099-04-13T15:00:00+09:00", "2099-04-13T16:00:00+09:00")
+    scenario.instances["first"] = first
+    scenario.run_manual()
+
+    first.update(
+        start={"dateTime": "2099-04-13T09:00:00+09:00"},
+        end={"dateTime": "2099-04-13T10:00:00+09:00"},
+        updated="2099-04-14T02:00:00Z",
+    )
+    scenario.google_changes = [first]
+    scenario.discord["discord-1"]["status"] = 3
+    scenario.now = datetime.fromisoformat("2099-04-14T12:00:00+09:00")
+    scenario.run_cron()
+
+    assert scenario.notion_google_ids() == ["first", "second"]
+    assert not scenario.notion["page-1"].get("archived")
+    assert [event["status"] for event in scenario.discord.values()] == [3, 1]
+
+
 def test_google_reschedule_updates_existing_meeting_and_notifies_once(monkeypatch):
     scenario = RecurringScenario(monkeypatch)
     scenario.run_manual()

@@ -100,14 +100,15 @@ def _changes_hash(events: list[dict]) -> str:
 async def _next_instance(
     calendar_id: str, bearer_token: str, series_id: str, entry: dict,
     now_utc: datetime, fetch_impl, cancelled_ids: set,
-) -> dict | None:
-    local_day = now_utc.astimezone(_JST).replace(hour=0, minute=0, second=0, microsecond=0)
-    time_min = local_day
-    if entry["selected_id"] and local_day.date() == _parse_instant(entry["advance_at"]).astimezone(_JST).date():
+) -> tuple[dict | None, bool]:
+    """次の候補と、選出済みの回が切替時刻を過ぎたかを返す。"""
+    time_min = now_utc.astimezone(_JST).replace(hour=0, minute=0, second=0, microsecond=0)
+    if entry["selected_id"] and time_min.date() == _parse_instant(entry["advance_at"]).astimezone(_JST).date():
         # 切替日の再取得でも、前日に終了した選出回を Google の一覧に含める。
         time_min -= timedelta(days=1)
     page_token = None
     seen_tokens = set()
+    current_elapsed = False
     while True:
         params = {
             "singleEvents": "true", "showDeleted": "false", "orderBy": "startTime",
@@ -140,14 +141,16 @@ async def _next_instance(
             start, end = _event_time(event, "start"), _event_time(event, "end")
             if start >= end:
                 raise RecurringError("google_recurring_time_invalid")
-            if end <= now_utc and (
-                event["id"] != entry["selected_id"] or now_utc >= _occurrence_advance_at(start, end)
-            ):
-                continue
-            return event
+            if end <= now_utc:
+                if event["id"] != entry["selected_id"]:
+                    continue
+                if now_utc >= _occurrence_advance_at(start, end):
+                    current_elapsed = True
+                    continue
+            return event, current_elapsed
         page_token = data.get("nextPageToken")
         if not page_token:
-            return None
+            return None, current_elapsed
         if not isinstance(page_token, str) or page_token in seen_tokens:
             raise RecurringError("google_recurring_list_invalid")
         seen_tokens.add(page_token)
@@ -216,12 +219,12 @@ async def select_recurring_events(
         missing_schedule = bool(entry["selected_id"] and not entry.get("schedule"))
         if not dirty and not due and not missing_schedule:
             continue
-        selected = await _next_instance(
+        selected, current_elapsed = await _next_instance(
             calendar_id, bearer_token, series_id, entry, now_utc, fetch_impl, cancelled_occurrences,
         )
         old_id = entry["selected_id"]
         new_id = str((selected or {}).get("id") or "")
-        if old_id != new_id and not due:
+        if old_id != new_id and not (due or current_elapsed):
             cancel_selected(series_id, entry)
         if selected is None:
             entry.update(selected_id="", content_hash="", advance_at=_rfc3339(_next_day(now_utc)), change_hash=changes, schedule=None)
