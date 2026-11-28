@@ -6,10 +6,13 @@ from datetime import datetime
 from types import SimpleNamespace
 from urllib.parse import parse_qs, urlparse
 
+import pytest
+
 import discord_notion_sync
 import google_apply_sync
 import google_calendar_sync
 from entry import Default
+from google_recurring import RECURRING_STATE_KEY
 from tests.conftest import Response
 from tests.fakes import MemoryKV, Request
 
@@ -168,20 +171,36 @@ class RecurringScenario:
         return [google_apply_sync._notion_extract_rich_text(page, "GoogleイベントID") for page in self.notion.values()]
 
 
-def test_recurring_meeting_advances_on_next_japanese_day_without_google_change(monkeypatch):
+@pytest.mark.parametrize("refresh", ["none", "parent_change", "legacy_schedule"])
+def test_meeting_advances_at_start_time_next_day(monkeypatch, refresh):
     scenario = RecurringScenario(monkeypatch)
     scenario.run_manual()
     assert scenario.notion_google_ids() == ["first"]
     assert list(scenario.discord) == ["discord-1"]
 
-    scenario.google_changes = []
-    scenario.now = datetime.fromisoformat("2099-04-13T23:55:00+09:00")
+    kv = scenario.worker.env.STATE_KV.data
+    if refresh == "parent_change":
+        scenario.google_changes[0]["updated"] = "2099-04-13T15:10:00Z"
+    else:
+        scenario.google_changes = []
+    if refresh == "legacy_schedule":
+        legacy = json.loads(kv[RECURRING_STATE_KEY])
+        selected = legacy["series"]["test-series"]
+        selected.pop("schedule")
+        selected["advance_at"] = "2099-04-13T15:00:00Z"
+        kv[RECURRING_STATE_KEY] = json.dumps(legacy)
+
+    scenario.now = datetime.fromisoformat("2099-04-14T09:59:59+09:00")
     scenario.run_cron()
-    assert scenario.notion_google_ids() == ["first"] and len(scenario.messages) == 1
+    assert scenario.notion_google_ids() == ["first"]
+    assert list(scenario.discord) == ["discord-1"]
+    assert len(scenario.messages) == 1
+    assert json.loads(kv[RECURRING_STATE_KEY])["series"]["test-series"]["advance_at"] == "2099-04-14T01:00:00Z"
 
     # 次の回へ進むポーリングで旧回が完了を返しても、Google側の日程を書き換えない。
+    scenario.google_changes = []
     scenario.discord["discord-1"]["status"] = 3
-    scenario.now = datetime.fromisoformat("2099-04-14T00:05:00+09:00")
+    scenario.now = datetime.fromisoformat("2099-04-14T10:00:00+09:00")
     scenario.run_cron()
     assert scenario.notion_google_ids() == ["first", "second"]
     assert [event["status"] for event in scenario.discord.values()] == [3, 1]

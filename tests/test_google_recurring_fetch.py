@@ -95,24 +95,31 @@ def test_bootstrap_selects_one_occurrence_and_does_not_commit_before_apply(monke
     saved = result["recurring_state"]["series"]["series"]
     assert saved["selected_id"] == "first"
     assert saved["content_hash"] == google_content_hash(occurrence("first"))
-    assert saved["advance_at"] == "2026-11-27T15:00:00Z"
+    assert saved["advance_at"] == "2026-11-28T01:00:00Z"
     assert "selected_event" not in saved
 
 
-def test_unchanged_selected_day_avoids_expansion_and_next_day_promotes(monkeypatch):
+@pytest.mark.parametrize("saved_legacy_midnight", [False, True])
+def test_waits_until_start_time_on_next_day(monkeypatch, saved_legacy_midnight):
     test = RecurringFetch(monkeypatch)
-    test.save(test.run())
+    result = test.run()
+    if saved_legacy_midnight:
+        result["recurring_state"]["series"]["series"]["advance_at"] = "2026-11-27T15:00:00Z"
+    test.save(result)
     test.delta = []
     test.calls.clear()
-    test.now = datetime(2026, 11, 27, 14, 59, tzinfo=timezone.utc)
+    test.now = datetime(2026, 11, 28, 0, 59, 59, tzinfo=timezone.utc)
+    test.pages = [[occurrence("next", "2026-12-04T10:00:00+09:00", "2026-12-04T11:00:00+09:00")]]
 
     held = test.run()
     assert held["ok"] is True and held["items"] == []
-    assert len(test.calls) == 1
+    assert held["recurring_selected_ids"] == ["first"]
+    assert held["recurring_state"]["series"]["series"]["advance_at"] == "2026-11-28T01:00:00Z"
+    assert not any("iCalUID" in call for call in test.calls)
     assert test.calls[0]["updatedMin"] == ["2026-11-25T23:58:00Z"]
+    test.save(held)
 
-    test.now = datetime(2026, 11, 27, 15, 0, tzinfo=timezone.utc)
-    test.pages = [[occurrence("next", "2026-12-04T10:00:00+09:00", "2026-12-04T11:00:00+09:00")]]
+    test.now = datetime(2026, 11, 28, 1, 0, tzinfo=timezone.utc)
     promoted = test.run()
     assert [e["id"] for e in promoted["items"]] == ["next"]
     assert promoted["recurring_selected_ids"] == ["next"]
@@ -168,6 +175,7 @@ def test_manual_time_edit_returns_same_occurrence_with_new_schedule(monkeypatch)
 
     assert result["items"] == [changed]
     assert result["recurring_state"]["series"]["series"]["content_hash"] == google_content_hash(changed)
+    assert result["recurring_state"]["series"]["series"]["advance_at"] == "2026-11-28T04:00:00Z"
 
 
 @pytest.mark.parametrize("cancel_parent", [True, False])
@@ -243,17 +251,14 @@ def test_foreign_parent_and_cancelled_instances_are_skipped_with_pagination(monk
     assert len(test.calls) == 3
 
 
-@pytest.mark.parametrize("end,expected", [
-    ({"date": "2026-11-29"}, "2026-11-28T15:00:00Z"),
-    ({"dateTime": "2026-11-28T00:00:00+09:00"}, "2026-11-27T15:00:00Z"),
+@pytest.mark.parametrize("start,end,expected", [
+    ({"date": "2026-11-27"}, {"date": "2026-11-29"}, "2026-11-28T15:00:00Z"),
+    ({"dateTime": "2026-11-27T13:30:00Z"}, {"dateTime": "2026-11-28T00:00:00+09:00"}, "2026-11-28T13:30:00Z"),
+    ({"dateTime": "2026-11-27T22:30:00+09:00"}, {"dateTime": "2026-11-28T01:30:00+09:00"}, "2026-11-29T13:30:00Z"),
 ])
-def test_exclusive_end_controls_next_registration_day(monkeypatch, end, expected):
+def test_exclusive_end_controls_next_registration_day(monkeypatch, start, end, expected):
     test = RecurringFetch(monkeypatch)
-    source = occurrence("first")
-    if "date" in end:
-        source["start"] = {"date": "2026-11-27"}
-    source["end"] = end
-    test.pages = [[source]]
+    test.pages = [[{**occurrence("first"), "start": start, "end": end}]]
 
     result = test.run()
 

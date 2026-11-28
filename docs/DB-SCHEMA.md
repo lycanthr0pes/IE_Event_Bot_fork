@@ -45,7 +45,7 @@ E2Eの通常KV検証では `e2e:discord_state:<run_id>:<scope_id>:discord:snapsh
 | キー | 値の概略 | 用途 |
 | --- | --- | --- |
 | `sync:updated_min` | RFC3339 文字列 | Google 差分取得カーソル |
-| `sync:google_recurring` | Calendar ID とシリーズごとの選出状態 | 選出中の回・確定済みの日程・開催終了日の翌日（日本時間）の切替時刻 |
+| `sync:google_recurring` | Calendar ID とシリーズごとの選出状態 | 選出中の回・確定済みの日程・開催最終日の翌日の開始時刻（日本時間、終日予定は0時） |
 | `sync:notion_schedule_request:<page_id>` | Calendar ID、予定 ID、シリーズ ID（単発は `null`）、受付時の日程、希望日程 | `反映中` の申請を再開するための記録 |
 | `sync:last_epoch` | Epoch 秒 | Durable Object がない場合の最終同期時刻 |
 | `map:gcal_discord` | JSON 対応表 | Google と Discord の ID 対応 |

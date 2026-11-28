@@ -3,7 +3,7 @@
 import asyncio
 import json
 import re
-from datetime import datetime, time, timedelta, timezone
+from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from discord_notion_sync import _list_discord_scheduled_events, run_discord_notion_poll_sync
@@ -255,13 +255,13 @@ async def _test_phase(phase, env, owner, invoke):
             _check(isinstance(reply, dict) and reply.get("ok") is True, "reminder_failed")
         await _verify_messages(env, owner, _REMINDER, normal=0, meeting=1)
     elif phase == "rollover":
-        _, end = await _source_dates(scenario, first)
+        start, end = await _source_dates(scenario, first)
         next_day = end.astimezone(_JST).date() + timedelta(days=1)
-        midnight = datetime.combine(next_day, time.min, _JST)
-        await _sync(invoke, scenario, state, owner, midnight - timedelta(seconds=1))
+        rollover_at = datetime.combine(next_day, start.astimezone(_JST).timetz())
+        await _sync(invoke, scenario, state, owner, rollover_at - timedelta(seconds=1))
         _check(second not in await state.get_gcal_discord_map(), "early_rollover")
         _check(second not in (await state.get_gcal_notion_map())["internal"], "early_notion_rollover")
-        await _sync(invoke, scenario, state, owner, midnight)
+        await _sync(invoke, scenario, state, owner, rollover_at)
         await _verify_projection(scenario, state, owner, second, *(await _source_dates(scenario, second)))
         _check(await public_event_ids(env, owner["external_db"]) == {single}, "rollover_visibility_mismatch")
         await _verify_messages(env, owner, _CREATED, normal=1, meeting=2)

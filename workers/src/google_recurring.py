@@ -3,7 +3,7 @@
 import hashlib
 import json
 from copy import deepcopy
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, time, timedelta, timezone
 from urllib.parse import quote, urlencode
 
 from google_event_content import google_content_hash
@@ -33,7 +33,9 @@ def _rfc3339(value: datetime) -> str:
 
 
 def _event_time(event: dict, key: str) -> datetime:
-    part = event.get(key) or {}
+    part = event.get(key)
+    if not isinstance(part, dict):
+        raise RecurringError("google_recurring_time_invalid")
     if part.get("dateTime"):
         return _parse_instant(str(part["dateTime"]))
     try:
@@ -42,9 +44,14 @@ def _event_time(event: dict, key: str) -> datetime:
         raise RecurringError("google_recurring_time_invalid") from None
 
 
-def _next_day(value: datetime) -> datetime:
+def _next_day(value: datetime, at: time = time.min) -> datetime:
     local = value.astimezone(_JST)
-    return datetime.combine(local.date() + timedelta(days=1), datetime.min.time(), tzinfo=_JST)
+    return datetime.combine(local.date() + timedelta(days=1), at, tzinfo=_JST)
+
+
+def _occurrence_advance_at(start: datetime, end: datetime) -> datetime:
+    # Google の end は排他的で、0時終了の予定は前日まで開催される。
+    return _next_day(end - timedelta(microseconds=1), start.astimezone(_JST).time())
 
 
 def prepare_recurring_state(calendar_id: str, previous) -> tuple[dict, bool]:
@@ -54,7 +61,8 @@ def prepare_recurring_state(calendar_id: str, previous) -> tuple[dict, bool]:
     if (not isinstance(previous, dict) or previous.get("version") != 1
             or not isinstance(previous.get("series"), dict)):
         raise RecurringError("google_recurring_state_invalid")
-    for series_id, entry in previous["series"].items():
+    candidate = deepcopy(previous)
+    for series_id, entry in candidate["series"].items():
         if (not isinstance(series_id, str) or not series_id or not isinstance(entry, dict)
                 or not isinstance(entry.get("ical_uid"), str) or not entry["ical_uid"]
                 or not isinstance(entry.get("selected_id"), str)
@@ -62,7 +70,14 @@ def prepare_recurring_state(calendar_id: str, previous) -> tuple[dict, bool]:
                 or not isinstance(entry.get("advance_at"), str)):
             raise RecurringError("google_recurring_state_invalid")
         _parse_instant(entry["advance_at"])
-    return deepcopy(previous), False
+        if entry["selected_id"] and (schedule := entry.get("schedule")):
+            if not isinstance(schedule, dict):
+                raise RecurringError("google_recurring_state_invalid")
+            # 既存の台帳は翌日0時を保持しているため、保存済みの日程から再計算する。
+            entry["advance_at"] = _rfc3339(_occurrence_advance_at(
+                _event_time(schedule, "start"), _event_time(schedule, "end"),
+            ))
+    return candidate, False
 
 
 def _new_series(ical_uid: str) -> dict:
@@ -87,14 +102,16 @@ async def _next_instance(
     now_utc: datetime, fetch_impl, cancelled_ids: set,
 ) -> dict | None:
     local_day = now_utc.astimezone(_JST).replace(hour=0, minute=0, second=0, microsecond=0)
-    hold_current = bool(entry["selected_id"] and entry["advance_at"]
-                        and now_utc < _parse_instant(entry["advance_at"]))
+    time_min = local_day
+    if entry["selected_id"] and local_day.date() == _parse_instant(entry["advance_at"]).astimezone(_JST).date():
+        # 切替日の再取得でも、前日に終了した選出回を Google の一覧に含める。
+        time_min -= timedelta(days=1)
     page_token = None
     seen_tokens = set()
     while True:
         params = {
             "singleEvents": "true", "showDeleted": "false", "orderBy": "startTime",
-            "timeMin": _rfc3339(local_day), "iCalUID": entry["ical_uid"], "maxResults": "2500",
+            "timeMin": _rfc3339(time_min), "iCalUID": entry["ical_uid"], "maxResults": "2500",
         }
         if page_token:
             params["pageToken"] = page_token
@@ -120,10 +137,12 @@ async def _next_instance(
                 continue
             if not isinstance(event.get("id"), str) or not event["id"]:
                 raise RecurringError("google_recurring_list_invalid")
-            end = _event_time(event, "end")
-            if _event_time(event, "start") >= end:
+            start, end = _event_time(event, "start"), _event_time(event, "end")
+            if start >= end:
                 raise RecurringError("google_recurring_time_invalid")
-            if end <= now_utc and not (hold_current and event["id"] == entry["selected_id"]):
+            if end <= now_utc and (
+                event["id"] != entry["selected_id"] or now_utc >= _occurrence_advance_at(start, end)
+            ):
                 continue
             return event
         page_token = data.get("nextPageToken")
@@ -214,8 +233,7 @@ async def select_recurring_events(
             raise RecurringError("google_recurring_schedule_invalid") from None
         if old_id != new_id or content_hash != entry["content_hash"]:
             selected_events.append(selected)
-        # Googleのendは排他的なため、ぴったり0時終了も前日の開催として扱う。
-        advance_at = _next_day(_event_time(selected, "end") - timedelta(microseconds=1))
+        advance_at = _occurrence_advance_at(_event_time(selected, "start"), _event_time(selected, "end"))
         entry.update(selected_id=new_id, content_hash=content_hash, advance_at=_rfc3339(advance_at), change_hash=changes, schedule=schedule)
 
     return selected_events, candidate, [entry["selected_id"] for entry in series.values() if entry["selected_id"]]
