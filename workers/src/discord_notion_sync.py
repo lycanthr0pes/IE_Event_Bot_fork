@@ -786,7 +786,7 @@ def _build_event_created_message(env, event: dict, *, rescheduled: bool = False)
     return "\n".join(lines)
 
 
-def _is_creation_channel(env, channel_id: str) -> bool:
+def _is_creation_channel(env, channel_id: str | None) -> bool:
     return bool(channel_id) and channel_id in (
         _env_text(env, "EVENT_CREATE_CHANNEL_ID"),
         _env_text(env, "REGULAR_MEETING_CHANNEL_ID"),

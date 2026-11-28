@@ -257,6 +257,7 @@ def test_previously_posted_change_does_not_retry_legacy_reaction(monkeypatch):
     assert poll(env)["pending_changes"] == 1
     state = StateStore(env)
     pending = asyncio.run(state.get_json(QUEUE))
+    assert isinstance(pending, list)
     pending[0]["notification"]["message_id"] = "legacy-change-post"
     asyncio.run(state.put_json(QUEUE, pending))
 
