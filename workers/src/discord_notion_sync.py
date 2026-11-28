@@ -349,6 +349,9 @@ def _validate_notice(delivery, *, followup: bool = False) -> None:
         raise RuntimeError("discord_notification_state_invalid")
     if "kind" in delivery and delivery["kind"] != "rescheduled":
         raise RuntimeError("discord_notification_state_invalid")
+    if "reply_to" in delivery and (delivery.get("kind") != "rescheduled"
+            or not isinstance(delivery["reply_to"], str) or not delivery["reply_to"].strip()):
+        raise RuntimeError("discord_notification_state_invalid")
     if "schedule" in delivery:
         schedule = delivery["schedule"]
         if (not isinstance(schedule, list) or len(schedule) != 2
@@ -476,13 +479,17 @@ async def _list_discord_scheduled_events(env):
     return result, None
 
 
-async def _discord_send_message(env, channel_id: str, content: str, allowed_mentions=None) -> str | None:
-    """Discord チャンネルへ通常メッセージを投稿し、message_id を返す。"""
+async def _discord_send_message(
+    env, channel_id: str, content: str, allowed_mentions=None, *, reply_to: str | None = None,
+) -> str | None:
+    """Discord チャンネルへ投稿し、message_id を返す。"""
     if not channel_id or not content:
         return None
-    payload = {"content": content}
+    payload: dict[str, Any] = {"content": content}
     if allowed_mentions is not None:
         payload["allowed_mentions"] = allowed_mentions
+    if reply_to:
+        payload["message_reference"] = {"message_id": reply_to, "fail_if_not_exists": False}
     result, _status = await _discord_api_request(
         env,
         "POST",
@@ -750,7 +757,7 @@ def _discord_event_url(env, event_id: str):
 
 
 def _build_event_created_message(env, event: dict, *, rescheduled: bool = False) -> str | None:
-    """新規作成イベントの通知メッセージ本文を組み立てる。"""
+    """イベントの作成・日程変更通知を組み立てる。"""
     event_id = str((event or {}).get("id") or "").strip()
     if not event_id:
         return None
@@ -760,14 +767,10 @@ def _build_event_created_message(env, event: dict, *, rescheduled: bool = False)
     role_id = _env_text(env, "EVENT_CREATE_ROLE_ID", "")
     if role_id:
         lines.append(f"<@&{role_id}>")
-    lines.extend(
-        [
-            "📢 イベントの日程が変更されました" if rescheduled else "📢 新しいイベントが作成されました",
-            "参加者は✅リアクションで参加表明してください",
-            "",
-            f"イベント名: {name}",
-        ]
-    )
+    lines.append("📢 イベントの日程が変更されました" if rescheduled else "📢 新しいイベントが作成されました")
+    if not rescheduled:
+        lines.append("参加者は✅リアクションで参加表明してください")
+    lines.extend(["", f"イベント名: {name}"])
     start_unix = _discord_unix_timestamp(start_dt)
     if start_unix is not None:
         lines.append(f"開始日時: <t:{start_unix}:F>")
@@ -783,23 +786,31 @@ def _build_event_created_message(env, event: dict, *, rescheduled: bool = False)
     return "\n".join(lines)
 
 
+def _is_creation_channel(env, channel_id: str) -> bool:
+    return bool(channel_id) and channel_id in (
+        _env_text(env, "EVENT_CREATE_CHANNEL_ID"),
+        _env_text(env, "REGULAR_MEETING_CHANNEL_ID"),
+    )
+
+
 async def _notify_discord_event_created(
     env, event: dict, *, delivery: dict | None = None,
     send_message=None, add_reaction=None,
 ) -> bool:
-    """新規作成された Discord イベントを通知チャンネルへ投稿する。"""
+    """イベントの作成・日程変更を Discord へ通知する。"""
+    rescheduled = (delivery or {}).get("kind") == "rescheduled"
+    message_id = str((delivery or {}).get("message_id") or "")
+    if rescheduled and message_id:
+        # 旧版で投稿済みの変更通知に、参加リアクションを追加する再試行は不要。
+        return True
     channel_id = event_notification_channel(env, event, "EVENT_CREATE_CHANNEL_ID")
     if delivery is not None:
         channel_id = delivery.get("channel_id")
         # 名称変更後も元の通知先へ再試行し、設定から外れたチャンネルへは送らない。
-        if channel_id not in (
-            _env_text(env, "EVENT_CREATE_CHANNEL_ID"),
-            _env_text(env, "REGULAR_MEETING_CHANNEL_ID"),
-        ):
+        if not _is_creation_channel(env, channel_id):
             return False
     if not channel_id:
         return False
-    message_id = str((delivery or {}).get("message_id") or "")
     react = add_reaction or _discord_add_reaction
     if message_id:
         return await react(env, channel_id, message_id, "✅")
@@ -808,27 +819,29 @@ async def _notify_discord_event_created(
     schedule = (delivery or {}).get("schedule")
     if schedule is not None:
         notice_event = {**event, "scheduled_start_time": schedule[0], "scheduled_end_time": schedule[1]}
-    message = _build_event_created_message(
-        env, notice_event, rescheduled=(delivery or {}).get("kind") == "rescheduled",
-    )
+    message = _build_event_created_message(env, notice_event, rescheduled=rescheduled)
     if not message:
         return False
-    allowed_mentions = None
-    if role_id:
-        allowed_mentions = {
+    send_options: dict[str, Any] = {"allowed_mentions": None}
+    if rescheduled or role_id:
+        send_options["allowed_mentions"] = {
             "parse": [],
-            "roles": [role_id],
+            "roles": [role_id] if role_id else [],
             "replied_user": False,
         }
+    if rescheduled and (reply_to := (delivery or {}).get("reply_to")):
+        send_options["reply_to"] = reply_to
     send = send_message or _discord_send_message
     message_id = await send(
         env,
         channel_id,
         message,
-        allowed_mentions=allowed_mentions,
+        **send_options,
     )
     if not message_id:
         return False
+    if rescheduled:
+        return True
     if delivery is not None:
         # 投稿成功・リアクション失敗を次回の再投稿にしない。
         delivery["message_id"] = message_id
@@ -1237,7 +1250,8 @@ async def _apply_discord_event_diff(
     if not isinstance(previous_snapshot, dict):
         previous_snapshot = {}
 
-    previous_snapshot, snapshot_ops = split_snapshot(previous_snapshot)
+    creation_notices: dict = {}
+    previous_snapshot, snapshot_ops = split_snapshot(previous_snapshot, creation_notices=creation_notices)
     selected_google, known_google = await _google_recurring_sources(env, state)
 
     had_error = False
@@ -1327,6 +1341,9 @@ async def _apply_discord_event_diff(
             if notification is None and event_id in created_ids and channel_id:
                 notification = {"channel_id": channel_id}
             if event_id in selected_google or event_id in notion_sources:
+                original = creation_notices.get(event_id)
+                if original and _is_creation_channel(env, original["channel_id"]):
+                    channel_id = original["channel_id"]
                 notification = _queue_schedule_notice(
                     notification, current_events[event_id], previous_snapshot.get(event_id), channel_id,
                 )
@@ -1388,13 +1405,30 @@ async def _apply_discord_event_diff(
                 retry_ops.append(op)
             elif "notification" in op:
                 notify = notify_runner or _notify_discord_event_created
-                notified = await notify(env, event, delivery=op["notification"])
+                delivery = op["notification"]
+                original = creation_notices.get(event_id)
+                is_rescheduled = delivery.get("kind") == "rescheduled"
+                if (is_rescheduled and not delivery.get("reply_to")
+                        and original and _is_creation_channel(env, original["channel_id"])):
+                    if delivery["channel_id"] == original["channel_id"]:
+                        # 投稿失敗後も、再試行に同じ返信先を使う。
+                        delivery["reply_to"] = original["message_id"]
+                    else:
+                        delivery = {**delivery, "channel_id": original["channel_id"], "reply_to": original["message_id"]}
+                notified = await notify(env, event, delivery=delivery)
+                original_id = delivery.get("reply_to" if is_rescheduled else "message_id")
+                if original_id:
+                    creation_notices.setdefault(event_id, {"channel_id": delivery["channel_id"], "message_id": original_id})
                 if not notified:
                     had_error = True
                     errors.append(f"create_notify_failed:{event_id}")
                     retry_ops.append({**op, "op": "notify"})
-                elif op["notification"].get("following"):
-                    retry_ops.append({**op, "op": "notify", "notification": op["notification"]["following"][0]})
+                elif following := delivery.get("following"):
+                    next_notice = following[0]
+                    original = creation_notices.get(event_id)
+                    if original and _is_creation_channel(env, original["channel_id"]):
+                        next_notice = {**next_notice, "channel_id": original["channel_id"], "reply_to": original["message_id"]}
+                    retry_ops.append({**op, "op": "notify", "notification": next_notice})
         # 削除
         else:
             delete = delete_runner or _sync_discord_event_delete
@@ -1416,7 +1450,9 @@ async def _apply_discord_event_diff(
         # queue保存に失敗したときは旧snapshotから差分を再検出できるようにする。
         await state.put_json_if_changed(queue_key, retry_ops + remaining_ops)
         await state.set_discord_snapshot(
-            snapshot_with_pending(current_snapshot, previous_snapshot, retry_ops + remaining_ops)
+            snapshot_with_pending(
+                current_snapshot, previous_snapshot, retry_ops + remaining_ops, creation_notices=creation_notices,
+            )
         )
 
     return {

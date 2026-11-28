@@ -7,6 +7,7 @@ from copy import deepcopy
 import pytest
 
 import discord_notion_sync as sync
+from discord_retry_state import split_snapshot
 from state import StateStore
 from tests.conftest import Response
 from tests.test_discord_notification_retry import QUEUE, poll, prepare
@@ -50,10 +51,13 @@ def change_schedule(event, *, day=2):
     event["scheduled_end_time"] = f"2099-01-{day:02}T02:00:00Z"
 
 
-def test_selected_occurrence_schedule_change_notifies_once(monkeypatch):
+def test_schedule_change_replies_once_in_original_channel_after_rename(monkeypatch):
     env, events, calls, failures = prepare_recurring(monkeypatch)
     env.REGULAR_MEETING_CHANNEL_ID = "meeting-channel"
     assert poll(env)["ok"]
+    events[0]["name"] = "名称変更後の予定"
+    assert poll(env)["ok"]
+    assert len(calls["post"]) == 1
     change_schedule(events[0])
 
     assert poll(env)["ok"]
@@ -61,10 +65,34 @@ def test_selected_occurrence_schedule_change_notifies_once(monkeypatch):
 
     assert len(calls["post"]) == 2
     assert "イベントの日程が変更されました" in calls["post"][1]["content"]
+    assert "リアクションで参加表明" in calls["post"][0]["content"]
+    assert "リアクションで参加表明" not in calls["post"][1]["content"]
+    assert calls["post"][1]["message_reference"] == {
+        "message_id": "message-1", "fail_if_not_exists": False,
+    }
     assert calls["post_channels"] == ["meeting-channel", "meeting-channel"]
+    assert calls["reaction"] == [
+        "/channels/meeting-channel/messages/message-1/reactions/%E2%9C%85/@me",
+    ]
     assert calls["post"][1]["allowed_mentions"] == {
         "parse": [], "roles": ["role"], "replied_user": False,
     }
+
+
+def test_change_without_saved_creation_message_still_notifies(monkeypatch):
+    env, events, calls, failures = prepare_recurring(monkeypatch)
+    assert poll(env)["ok"]
+    state = StateStore(env)
+    observed, _ = split_snapshot(asyncio.run(state.get_discord_snapshot()))
+    asyncio.run(state.set_discord_snapshot(observed))
+    change_schedule(events[0])
+
+    assert poll(env)["ok"]
+
+    assert len(calls["post"]) == 2
+    assert "イベントの日程が変更されました" in calls["post"][1]["content"]
+    assert "message_reference" not in calls["post"][1]
+    assert len(calls["reaction"]) == 1
 
 
 @pytest.mark.parametrize("change", ["description", "equivalent_time", "disabled", "different_calendar", "not_selected"])
@@ -89,37 +117,41 @@ def test_non_schedule_or_unmanaged_changes_do_not_notify(monkeypatch, change):
     assert len(calls["post"]) == 1
 
 
-@pytest.mark.parametrize("failure", ["post", "reaction"])
-def test_changed_schedule_delivery_retries_without_duplicate_post(monkeypatch, failure):
+@pytest.mark.parametrize("stale_snapshot", [False, True])
+def test_changed_schedule_delivery_retries_with_same_reply_target(monkeypatch, stale_snapshot):
     env, events, calls, failures = prepare_recurring(monkeypatch)
     assert poll(env)["ok"]
+    state = StateStore(env)
+    previous, _ = split_snapshot(asyncio.run(state.get_discord_snapshot()))
     change_schedule(events[0])
-    failures[failure] = 1
+    failures["post"] = 1
 
     assert poll(env)["pending_changes"] == 1
+    if stale_snapshot:
+        asyncio.run(state.set_discord_snapshot(previous))
     assert poll(env)["pending_changes"] == 0
-    assert len(calls["post"]) == (3 if failure == "post" else 2)
-    if failure == "reaction":
-        assert calls["reaction"][-1] == calls["reaction"][-2]
+    assert len(calls["post"]) == 3
+    assert calls["post"][2] == calls["post"][1]
+    assert calls["post"][2]["message_reference"]["message_id"] == "message-1"
+    assert len(calls["reaction"]) == 1
     assert poll(env)["processed_changes"] == 0
 
 
-def test_new_schedule_after_posted_pending_notice_keeps_latest_unposted_notice(monkeypatch):
+def test_pending_creation_reaction_keeps_latest_change_as_reply(monkeypatch):
     env, events, calls, failures = prepare_recurring(monkeypatch)
-    assert poll(env)["ok"]
-    change_schedule(events[0], day=2)
     failures["reaction"] = 3
     assert poll(env)["pending_changes"] == 1
-    old_message = calls["reaction"][-1]
+    change_schedule(events[0], day=2)
+    assert poll(env)["pending_changes"] == 1
     change_schedule(events[0], day=3)
     assert poll(env)["pending_changes"] == 1
     change_schedule(events[0], day=4)
     assert poll(env)["pending_changes"] == 1
-    assert poll(env)["pending_changes"] == 1
     assert poll(env)["pending_changes"] == 0
 
-    assert len(calls["post"]) == 3
-    assert calls["reaction"][1:5] == [old_message] * 4
+    assert len(calls["post"]) == 2
+    assert len(set(calls["reaction"])) == 1 and len(calls["reaction"]) == 4
+    assert calls["post"][-1]["message_reference"]["message_id"] == "message-1"
     timestamp = sync._discord_unix_timestamp(sync._parse_rfc3339(events[0]["scheduled_start_time"]))
     assert f"<t:{timestamp}:F>" in calls["post"][-1]["content"]
     assert asyncio.run(StateStore(env).get_json(QUEUE)) == []
@@ -133,6 +165,8 @@ def test_repeated_google_schedule_restoration_is_not_suppressed(monkeypatch):
     change_schedule(events[0], day=1)
     assert poll(env)["ok"]
     assert len(calls["post"]) == 3
+    assert [post["message_reference"]["message_id"] for post in calls["post"][1:]] == ["message-1", "message-1"]
+    assert len(calls["reaction"]) == 1
 
 
 def prepare_managed_api(monkeypatch):
@@ -179,6 +213,7 @@ def test_selected_google_occurrence_missing_from_discord_does_not_delete_google(
 
 def test_end_time_only_change_is_visible_in_schedule_notice(monkeypatch):
     env, events, calls, failures = prepare_recurring(monkeypatch)
+    env.EVENT_CREATE_ROLE_ID = ""
     assert poll(env)["ok"]
     events[0]["scheduled_end_time"] = "2099-01-01T03:00:00Z"
 
@@ -187,20 +222,19 @@ def test_end_time_only_change_is_visible_in_schedule_notice(monkeypatch):
     timestamp = sync._discord_unix_timestamp(sync._parse_rfc3339(events[0]["scheduled_end_time"]))
     assert f"終了日時: <t:{timestamp}:F>" in calls["post"][-1]["content"]
     assert "終了日時:" not in calls["post"][0]["content"]
+    assert calls["post"][-1]["allowed_mentions"]["replied_user"] is False
 
 
 @pytest.mark.parametrize("stale_key", [QUEUE, "discord:snapshot"])
-def test_stale_previous_notice_does_not_conflict_with_new_posted_revision(monkeypatch, stale_key):
+def test_stale_previous_notice_does_not_replace_new_pending_revision(monkeypatch, stale_key):
     env, events, calls, failures = prepare_recurring(monkeypatch)
     assert poll(env)["ok"]
     change_schedule(events[0], day=2)
-    failures["reaction"] = 2
-    assert poll(env)["pending_changes"] == 1
-    change_schedule(events[0], day=3)
+    failures["post"] = 1
     assert poll(env)["pending_changes"] == 1
     stale_value = env.STATE_KV.data[stale_key]
-    assert poll(env)["pending_changes"] == 1
-    failures["reaction"] = 1
+    change_schedule(events[0], day=3)
+    failures["post"] = 1
     assert poll(env)["pending_changes"] == 1
     original_get = env.STATE_KV.get
 
@@ -209,8 +243,27 @@ def test_stale_previous_notice_does_not_conflict_with_new_posted_revision(monkey
 
     monkeypatch.setattr(env.STATE_KV, "get", get)
     assert poll(env)["pending_changes"] == 0
-    assert len(calls["post"]) == 3
-    assert calls["reaction"][-1] == calls["reaction"][-2]
+    assert len(calls["post"]) == 4
+    assert calls["post"][3] == calls["post"][2]
+    assert calls["post"][3]["message_reference"]["message_id"] == "message-1"
+    assert len(calls["reaction"]) == 1
+
+
+def test_previously_posted_change_does_not_retry_legacy_reaction(monkeypatch):
+    env, events, calls, failures = prepare_recurring(monkeypatch)
+    assert poll(env)["ok"]
+    change_schedule(events[0])
+    failures["post"] = 1
+    assert poll(env)["pending_changes"] == 1
+    state = StateStore(env)
+    pending = asyncio.run(state.get_json(QUEUE))
+    pending[0]["notification"]["message_id"] = "legacy-change-post"
+    asyncio.run(state.put_json(QUEUE, pending))
+
+    assert poll(env)["pending_changes"] == 0
+
+    assert len(calls["post"]) == 2
+    assert len(calls["reaction"]) == 1
 
 
 @pytest.mark.parametrize("status,recurring", [(200, True), (404, False), (410, False), (503, False)])

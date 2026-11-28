@@ -70,7 +70,12 @@ def test_notion_single_request_notifies_once_without_reverse_upsert(monkeypatch)
     assert calls["upsert"] == ["event-0"]
     assert len(calls["post"]) == 2
     assert "イベントの日程が変更されました" in calls["post"][-1]["content"]
+    assert "リアクションで参加表明" not in calls["post"][-1]["content"]
+    assert calls["post"][-1]["message_reference"] == {
+        "message_id": "message-1", "fail_if_not_exists": False,
+    }
     assert calls["post_channels"] == ["channel", "channel"]
+    assert len(calls["reaction"]) == 1
     assert len(reads) == 1
 
 
@@ -127,10 +132,9 @@ def test_unreadable_request_or_delayed_receipt_keeps_snapshot_for_retry(monkeypa
     assert len(calls["post"]) == 2
 
 
-@pytest.mark.parametrize("failure", ["post", "reaction"])
-def test_notion_notification_retry_uses_existing_queue_without_new_notion_read(monkeypatch, failure):
+def test_notion_notification_retry_uses_existing_queue_without_new_notion_read(monkeypatch):
     env, events, calls, failures, page, receipt, reads, read_status = prepare_request(monkeypatch)
-    failures[failure] = 1
+    failures["post"] = 1
     assert poll(env)["pending_changes"] == 1
     page["properties"][notion.REQUEST_STATUS]["status"]["name"] = notion.DONE
     read_status[0] = 503
@@ -139,7 +143,10 @@ def test_notion_notification_retry_uses_existing_queue_without_new_notion_read(m
 
     assert calls["upsert"] == ["event-0"]
     assert len(reads) == 1
-    assert len(calls["post"]) == (3 if failure == "post" else 2)
+    assert len(calls["post"]) == 3
+    assert calls["post"][2] == calls["post"][1]
+    assert calls["post"][2]["message_reference"]["message_id"] == "message-1"
+    assert len(calls["reaction"]) == 1
 
 
 def test_deferred_notion_notice_keeps_notify_operation_without_reverse_upsert(monkeypatch):

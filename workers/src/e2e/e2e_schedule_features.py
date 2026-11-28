@@ -7,6 +7,7 @@ from datetime import datetime, timedelta, timezone
 from uuid import uuid4
 
 from discord_notion_sync import _list_discord_scheduled_events, run_discord_notion_poll_sync
+from e2e.e2e_discord_probe import _has_own_check_reaction
 from e2e.e2e_google_sync_state import digest
 from e2e.e2e_schedule_notion import cleanup_notion, prepare_notion, public_event_ids, read_notion_page, submit_notion_request
 from e2e.e2e_schedule_stage import (
@@ -31,6 +32,7 @@ _TARGET_KEYS = ("GOOGLE_CALENDAR_ID", "DISCORD_GUILD_ID", "NOTION_EVENT_INTERNAL
 _CREATED = "新しいイベントが作成されました"
 _CHANGED = "イベントの日程が変更されました"
 _REMINDER = "明日開催のイベントがあります"
+_REPLY_MESSAGE_TYPE = 19
 
 
 class ScheduleCheckError(RuntimeError):
@@ -198,16 +200,34 @@ async def _source_dates(env, event_id):
     return _slot_time(source, "start"), _slot_time(source, "end")
 
 
-async def _message_contents(env, owner):
+async def _channel_messages(env, owner):
     normal = await owned_messages(env, owner["run_id"], env.EVENT_CREATE_CHANNEL_ID)
     meeting = await owned_messages(env, owner["run_id"], env.REMINDER_CHANNEL_ID)
-    return [str(msg.get("content") or "") for msg in normal], [str(msg.get("content") or "") for msg in meeting]
+    return normal, meeting
 
 
 async def _verify_messages(env, owner, notice, *, normal, meeting):
-    normal_contents, meeting_contents = await _message_contents(env, owner)
-    _check(sum(notice in content for content in normal_contents) == normal
-           and sum(notice in content for content in meeting_contents) == meeting, "notification_mismatch")
+    channels = await _channel_messages(env, owner)
+    counts = [sum(notice in message["content"] for message in messages) for messages in channels]
+    _check(counts == [normal, meeting], "notification_mismatch")
+    return channels
+
+
+async def _verify_change_replies(env, owner):
+    event_prefix = f"https://discord.com/events/{str(env.DISCORD_GUILD_ID).strip()}/"
+    for messages in await _verify_messages(env, owner, _CHANGED, normal=1, meeting=1):
+        originals = [message for message in messages if _CREATED in message["content"]]
+        _check(len(originals) == 1, "notification_original_mismatch")
+        original = originals[0]
+        change = next(message for message in messages if _CHANGED in message["content"])
+        reference = change.get("message_reference")
+        event_url = next((line for line in original["content"].splitlines() if line.startswith(event_prefix)), "")
+        _check(bool(event_url) and change.get("type") == _REPLY_MESSAGE_TYPE and isinstance(reference, dict)
+               and reference.get("message_id") == original["id"]
+               and reference.get("channel_id") == original["channel_id"]
+               and event_url in change["content"].splitlines(), "notification_reply_mismatch")
+        _check(_has_own_check_reaction(original) and not _has_own_check_reaction(change)
+               and "✅リアクション" not in change["content"], "notification_reply_attendance_mismatch")
 
 
 async def _test_phase(phase, env, owner, invoke):
@@ -233,7 +253,7 @@ async def _test_phase(phase, env, owner, invoke):
         _check(detail.get("conflicts") == 0, "unexpected_conflict")
         for event_id, dates in desired.items():
             await _verify_projection(scenario, state, owner, event_id, *dates, status=DONE)
-        await _verify_messages(env, owner, _CHANGED, normal=1, meeting=1)
+        await _verify_change_replies(env, owner)
     elif phase == "conflict":
         start, end = await _source_dates(scenario, single)
         requested = start + timedelta(minutes=20), end + timedelta(minutes=20)
@@ -245,7 +265,7 @@ async def _test_phase(phase, env, owner, invoke):
         page = await read_notion_page(env, page_id)
         preserved = ((page or {}).get("properties") or {}).get("変更後の日時", {}).get("date") or {}
         _check((_instant(preserved.get("start")), _instant(preserved.get("end"))) == requested, "conflict_request_lost")
-        await _verify_messages(env, owner, _CHANGED, normal=1, meeting=1)
+        await _verify_change_replies(env, owner)
     elif phase == "reminder":
         start, end = await _source_dates(scenario, first)
         _, event = await _verify_projection(scenario, state, owner, first, start, end)
@@ -273,7 +293,7 @@ async def _phase(env, store, run_id, phase, invoke):
     if phase == "prepare":
         _check(not owner or not owner.get("dirty"), "environment_dirty")
         _check(bool(getattr(env, "STATE_KV", None)), "kv_binding_missing")
-        _check(not any(await _message_contents(env, {"run_id": run_id})), "notification_fixture_collision")
+        _check(not any(await _channel_messages(env, {"run_id": run_id})), "notification_fixture_collision")
         await calendar_token(env)
         owner = {"kind": SERVICE, "version": 1, "dirty": True, "run_id": run_id,
                  "stage": "preparing", "stages": {}, "resource_fingerprints": fingerprints}
