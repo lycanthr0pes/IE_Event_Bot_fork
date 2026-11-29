@@ -189,7 +189,7 @@ def _check_workflow(text: str) -> list[str]:
     for name in ("E2E_WORKER_URL", "E2E_WORKER_URL_SHA256"):
         _expect(
             errors,
-            text.count(f"${{{{ secrets.{name} }}}}") == 4,
+            text.count(f"${{{{ secrets.{name} }}}}") == 5,
             f"worker_origin_secret_scope_changed:{name}",
         )
 
@@ -281,8 +281,11 @@ def _check_workflow(text: str) -> list[str]:
             "calendar_diagnostic_artifact_scope_changed")
     for name, block in (("deploy", deploy_block), ("cleanup", cleanup_block)):
         _expect(errors, calendar_mode not in block, f"calendar_diagnostic_in_write_step:{name}")
-    for name in (*FORBIDDEN_RUNTIME_SECRETS, "INTERNAL_API_TOKEN", "E2E_WORKER_URL", "E2E_WORKER_URL_SHA256"):
+    for name in (*FORBIDDEN_RUNTIME_SECRETS, "INTERNAL_API_TOKEN"):
         _expect(errors, name not in calendar_block, f"calendar_diagnostic_sensitive_env:{name}")
+    for name in ("E2E_WORKER_URL", "E2E_WORKER_URL_SHA256"):
+        _expect(errors, f"{name}: ${{{{ secrets.{name} }}}}" in calendar_block,
+                f"calendar_diagnostic_worker_origin_missing:{name}")
     _expect(errors, bool(deploy_block), "deploy_step_missing")
     _expect(errors, bool(cleanup_block), "cleanup_step_missing")
     _expect(errors, bool(evidence_block), "evidence_step_missing")

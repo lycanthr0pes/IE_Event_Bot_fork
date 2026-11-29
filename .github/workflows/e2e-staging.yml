@@ -268,6 +268,8 @@ jobs:
         env:
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          E2E_WORKER_URL: ${{ secrets.E2E_WORKER_URL }}
+          E2E_WORKER_URL_SHA256: ${{ secrets.E2E_WORKER_URL_SHA256 }}
         run: node tools/diagnose_e2e_calendar_interactions.mjs
       - name: Upload redacted calendar interaction diagnostics
         if: ${{ always() && (inputs.mode == 'read-only-calendar-interaction-diagnostics' || inputs.mode == 'deploy-and-register-calendar') }}
