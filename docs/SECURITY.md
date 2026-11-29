@@ -14,7 +14,7 @@
 | `POST /gcal/webhook` | `X-Goog-Channel-Token` |
 | `POST /discord/interactions` | Discord の Ed25519 署名と署名時刻。カレンダーは設定済みサーバーの利用者に限定 |
 | `GET /calendar` | 設定した HTTPS オリジンで外部公開用 Notion の予定を表示 |
-| Activity の `GET /`、`GET /activity` | Discord Activity プロキシの Ed25519 署名と有効期限 |
+| Activity の `GET /activity` | Discord API で起動中のインスタンスと対象サーバーを照合 |
 | `/sync/*`、`/gcal/sync` | `_authorized()` |
 | `/admin/*` | `_authorized()` |
 | `/jobs/*` | `_authorized()` |
@@ -31,9 +31,7 @@ Google watch API のエラー時は、外部応答本文を管理 API 応答や 
 
 専用画面は認証なしで閲覧できる。Worker は `NOTION_EVENT_ID` に属する公開行のうち、有効な日程がある通常の予定から件名・日時・場所を表示する。内部データベースと同じ ID を設定した場合は公開を無効にする。
 
-Activity の起動時に署名が無い場合は、起動情報のある `/` で Discord との接続を初期化する HTML を返す。接続後の `/activity` は Discord プロキシが署名したペイロードをアプリの公開鍵で検証してから、内部イベント DB の予定を取得する。署名は読み取り専用の予定表示に用いる。署名の有効期限と発行時刻を検証し、応答のキャッシュを無効にする。Activity の表示条件にサーバーのメンバー照会は含めない。
-
-署名ヘッダーが届かない E2E では、`E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED` と専用の `NOTION_DISCORD_CALENDAR_ID` が設定されている場合に、Discord API で起動中のインスタンスの実在、アプリ、サーバー、チャンネルを照合して手動テスト用 DB を表示する。この照合は Activity インスタンス単位で行う。
+Activity の `/` は起動情報が揃っているときに Discord との接続を初期化する HTML を返す。予定は、`/activity` が Discord Activity Instance API を Bot トークンで呼び、起動中のインスタンス、アプリ、対象サーバー、チャンネルを照合した後に取得する。照合できない場合は `401` を返す。予定の応答はキャッシュを無効にする。照合はインスタンス単位なので、同じ有効なインスタンス ID を提示したリクエストには同じ結果が適用される。[Discord のインスタンス照会](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#using-the-activity-instance-api)
 
 ## シークレット
 

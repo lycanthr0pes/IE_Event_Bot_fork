@@ -39,13 +39,19 @@ async def _discord_activity_instance_fetch(url: str, *, method: str, headers: di
     if method != "GET" or not url.startswith(prefix) or headers.get("Authorization") != "Bot calendar-browser-test-discord":
         raise AssertionError("予期しない Discord Activity 照会")
     instance_id = url.removeprefix(prefix)
-    if instance_id != "i-300-gc-100-200":
+    instances = {
+        "i-300-gc-100-200": ("300", "100", "200"),
+        "i-302-gc-999-200": ("302", "999", "200"),
+        "i-303-gc-100-201": ("303", "100", "201"),
+    }
+    if instance_id not in instances:
         return _json({}, status=404)
+    launch_id, guild_id, channel_id = instances[instance_id]
     return _json({
         "application_id": "800",
         "instance_id": instance_id,
-        "launch_id": "300",
-        "location": {"id": "gc-100-200", "kind": "gc", "guild_id": "100", "channel_id": "200"},
+        "launch_id": launch_id,
+        "location": {"id": f"gc-{guild_id}-{channel_id}", "kind": "gc", "guild_id": guild_id, "channel_id": channel_id},
     })
 
 

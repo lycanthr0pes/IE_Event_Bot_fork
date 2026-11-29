@@ -62,13 +62,11 @@ bash -n tools/configure_github_e2e_environment.sh
 node --test tools/run_calendar_browser_e2e.mjs
 ```
 
-ローカル HTTPS Worker にテスト用の署名を付けた Discord のコマンド要求を送る。通常チャンネルと定例会チャンネルのどちらでも、内部イベント DB の日別予定と定例会が実行者に表示されることを確認する。公開画面では匿名で日付を選び、外部公開用 DB の予定だけが表示されることも確認する。Activity は Discord のフレームと署名付きプロキシを代替し、コマンドからの直接起動、署名の無い初回フレームから接続後の予定取得、チャンネルごとの指定月、日付を押したときの内部予定、月移動、署名の無い予定取得の拒否を確認する。Discord と Notion の API にはテスト用の応答を使う。
+ローカル HTTPS Worker にテスト用の署名を付けた Discord のコマンド要求を送る。通常チャンネルと定例会チャンネルのどちらでも、内部イベント DB の日別予定と定例会が実行者に表示されることを確認する。公開画面では匿名で日付を選び、外部公開用 DB の予定だけが表示されることも確認する。Activity では Discord のフレームを代替し、コマンドからの直接起動、対象サーバーのインスタンスを照合した後の予定取得、チャンネルごとの指定月、日付選択、月移動、照合できないリクエストの拒否を確認する。Discord と Notion の API にはテスト用の応答を使う。
 
 実環境の専用画面は、E2E Worker に E2E 用の外部公開データベースと配信先を設定し、ブラウザーから開く。Discord からの導線も確認する場合は、E2E 用 Discord アプリにコマンドを登録する。[Discord のコマンド登録](../README.md#42-discord-のカレンダー表示)・[専用画面の設定](../README.md#43-カレンダーの専用画面)
 
 実環境の Activity は、E2E 用 Discord アプリの Activity 設定と URL Mapping を適用後、E2E サーバー内で起動する。`wrangler.e2e.jsonc` の `NOTION_DISCORD_CALENDAR_ID` が `/calendar` と Activity の手動テスト用 DB を指定する。`deploy-and-register-calendar` は E2E Worker の Notion インテグレーションでその DB を読み取ってから Discord の登録を行う。[Discord Activity の設定](../README.md#44-discord-activity-のカレンダー)
-
-`E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED` が有効な E2E では署名ヘッダーのない場合も試験する。Discord API で E2E アプリとサーバーの起動中インスタンスを確認してから、手動テスト用 DB の予定を取得する。
 
 ## 2026-11-09の同期・CI回帰
 

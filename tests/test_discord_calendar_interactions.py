@@ -109,6 +109,7 @@ def worker(monkeypatch):
     instance = CalendarWorker()
     instance.env = SimpleNamespace(
         DISCORD_APPLICATION_PUBLIC_KEY=_KEY, DISCORD_GUILD_ID=_GUILD, REGULAR_MEETING_CHANNEL_ID=_MEETINGS,
+        DISCORD_TOKEN="test-discord-token",
         NOTION_EVENT_INTERNAL_ID=_INTERNAL_DB, NOTION_TOKEN="test-notion-token",
     )
     instance.ctx = Context()

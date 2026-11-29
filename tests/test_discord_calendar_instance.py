@@ -1,4 +1,4 @@
-"""Discord Activity の照合を E2E 専用データに限定する。"""
+"""Discord Activity の起動先を設定したアプリとサーバーに限定する。"""
 
 import asyncio
 import json
@@ -11,16 +11,11 @@ from tests.conftest import Response
 
 
 _INSTANCE_ID = "i-100-gc-200-300"
-_DEDICATED_DB = "a" * 32
 
 
 @pytest.fixture
 def env():
     return SimpleNamespace(
-        E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED="true",
-        NOTION_DISCORD_CALENDAR_ID=_DEDICATED_DB,
-        NOTION_EVENT_INTERNAL_ID="b" * 32,
-        NOTION_EVENT_ID="c" * 32,
         DISCORD_APPLICATION_ID="800",
         DISCORD_GUILD_ID="200",
         DISCORD_TOKEN="test-bot-token",
@@ -34,12 +29,13 @@ def test_activity_instance_returns_discord_channel(env, monkeypatch):
         requests.append((url, options))
         return Response(json.dumps({
             "application_id": "800", "instance_id": _INSTANCE_ID,
-            "location": {"guild_id": "200", "channel_id": "300"},
+            "location": {"kind": "gc", "guild_id": "200", "channel_id": "300"},
         }))
 
     monkeypatch.setattr(instance, "fetch", fetch)
 
-    assert asyncio.run(instance.verified_e2e_activity_channel(env, _INSTANCE_ID)) == "300"
+    assert instance.activity_instance_configured(env)
+    assert asyncio.run(instance.verified_activity_channel(env, _INSTANCE_ID)) == "300"
     [(url, options)] = requests
     assert url == f"https://discord.com/api/v10/applications/800/activity-instances/{_INSTANCE_ID}"
     assert options["method"] == "GET"
@@ -48,28 +44,12 @@ def test_activity_instance_returns_discord_channel(env, monkeypatch):
 
 
 @pytest.mark.parametrize(("key", "value"), [
-    ("E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED", "false"),
-    ("NOTION_DISCORD_CALENDAR_ID", ""),
-    ("NOTION_DISCORD_CALENDAR_ID", "invalid"),
-    ("NOTION_EVENT_INTERNAL_ID", "AAAAAAAA-AAAA-AAAA-AAAA-AAAAAAAAAAAA"),
-    ("NOTION_EVENT_ID", _DEDICATED_DB),
+    ("DISCORD_APPLICATION_ID", "../other"),
+    ("DISCORD_GUILD_ID", "0"),
+    ("DISCORD_TOKEN", ""),
+    ("DISCORD_TOKEN", "invalid token"),
 ])
-def test_invalid_dedicated_calendar_settings_disable_instance_auth(env, key, value):
-    setattr(env, key, value)
-
-    assert not instance.e2e_calendar_instance_auth_enabled(env)
-
-
-@pytest.mark.parametrize(("key", "value", "instance_id"), [
-    ("DISCORD_APPLICATION_ID", "../other", _INSTANCE_ID),
-    ("DISCORD_GUILD_ID", "0", _INSTANCE_ID),
-    ("DISCORD_TOKEN", "", _INSTANCE_ID),
-    ("DISCORD_TOKEN", "invalid token", _INSTANCE_ID),
-    ("DISCORD_TOKEN", "test-bot-token", "a/b"),
-    ("DISCORD_TOKEN", "test-bot-token", "some?parameter=true"),
-    ("DISCORD_TOKEN", "test-bot-token", "i" * 161),
-])
-def test_invalid_instance_credentials_or_identifier_do_not_call_discord(env, monkeypatch, key, value, instance_id):
+def test_invalid_instance_credentials_do_not_call_discord(env, monkeypatch, key, value):
     setattr(env, key, value)
     requests = []
 
@@ -78,7 +58,21 @@ def test_invalid_instance_credentials_or_identifier_do_not_call_discord(env, mon
 
     monkeypatch.setattr(instance, "fetch", fetch)
 
-    assert asyncio.run(instance.verified_e2e_activity_channel(env, instance_id)) is None
+    assert not instance.activity_instance_configured(env)
+    assert asyncio.run(instance.verified_activity_channel(env, _INSTANCE_ID)) is None
+    assert requests == []
+
+
+@pytest.mark.parametrize("instance_id", ["a/b", "some?parameter=true", "i" * 161])
+def test_invalid_instance_identifier_does_not_call_discord(env, monkeypatch, instance_id):
+    requests = []
+
+    async def fetch(*args, **kwargs):
+        requests.append(args)
+
+    monkeypatch.setattr(instance, "fetch", fetch)
+
+    assert asyncio.run(instance.verified_activity_channel(env, instance_id)) is None
     assert requests == []
 
 
@@ -86,7 +80,7 @@ def test_invalid_instance_credentials_or_identifier_do_not_call_discord(env, mon
     ("801", _INSTANCE_ID, {"guild_id": "200", "channel_id": "300"}),
     ("800", "different", {"guild_id": "200", "channel_id": "300"}),
     ("800", _INSTANCE_ID, {"guild_id": "201", "channel_id": "300"}),
-    ("800", _INSTANCE_ID, {"channel_id": "300"}),
+    ("800", _INSTANCE_ID, {"kind": "pc", "channel_id": "300"}),
     ("800", _INSTANCE_ID, {"guild_id": "200", "channel_id": 300}),
     ("800", _INSTANCE_ID, {"guild_id": "200", "channel_id": "../300"}),
     ("800", _INSTANCE_ID, []),
@@ -97,7 +91,7 @@ def test_activity_instance_rejects_unexpected_discord_scope(env, monkeypatch, ap
 
     monkeypatch.setattr(instance, "fetch", fetch)
 
-    assert asyncio.run(instance.verified_e2e_activity_channel(env, _INSTANCE_ID)) is None
+    assert asyncio.run(instance.verified_activity_channel(env, _INSTANCE_ID)) is None
 
 
 @pytest.mark.parametrize(("status", "body"), [(404, ""), (429, ""), (200, "not JSON"), (200, "[]")])
@@ -107,7 +101,7 @@ def test_unavailable_activity_instance_is_rejected(env, monkeypatch, status, bod
 
     monkeypatch.setattr(instance, "fetch", fetch)
 
-    assert asyncio.run(instance.verified_e2e_activity_channel(env, _INSTANCE_ID)) is None
+    assert asyncio.run(instance.verified_activity_channel(env, _INSTANCE_ID)) is None
 
 
 def test_activity_instance_times_out_while_reading_discord_response(env, monkeypatch):
@@ -123,4 +117,4 @@ def test_activity_instance_times_out_while_reading_discord_response(env, monkeyp
     monkeypatch.setattr(instance, "fetch", fetch)
     monkeypatch.setattr(instance, "_REQUEST_TIMEOUT_SECONDS", 0.01)
 
-    assert asyncio.run(instance.verified_e2e_activity_channel(env, _INSTANCE_ID)) is None
+    assert asyncio.run(instance.verified_activity_channel(env, _INSTANCE_ID)) is None

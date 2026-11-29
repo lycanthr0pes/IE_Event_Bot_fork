@@ -1,4 +1,4 @@
-"""E2E の手動テスト用カレンダーに対し Activity の起動先を照合する。"""
+"""カレンダーを開いた Discord Activity の起動先を照合する。"""
 
 import asyncio
 import json
@@ -7,7 +7,6 @@ import re
 from workers import fetch
 
 from discord_notion_sync import _DISCORD_USER_AGENT, _env_text
-from notion_calendar_data import _discord_database_id
 
 
 _DISCORD_API_BASE = "https://discord.com/api/v10"
@@ -16,11 +15,17 @@ _INSTANCE_ID = re.compile(r"[A-Za-z0-9_-]{1,160}")
 _REQUEST_TIMEOUT_SECONDS = 2
 
 
-def e2e_calendar_instance_auth_enabled(env) -> bool:
-    return (
-        _env_text(env, "E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED").lower() == "true"
-        and bool(_env_text(env, "NOTION_DISCORD_CALENDAR_ID") and _discord_database_id(env))
-    )
+def _activity_credentials(env) -> tuple[str, str, str] | None:
+    app_id = _env_text(env, "DISCORD_APPLICATION_ID")
+    guild_id = _env_text(env, "DISCORD_GUILD_ID")
+    token = _env_text(env, "DISCORD_TOKEN")
+    if not _DISCORD_ID.fullmatch(app_id) or not _DISCORD_ID.fullmatch(guild_id) or not token or any(ch.isspace() for ch in token):
+        return None
+    return app_id, guild_id, token
+
+
+def activity_instance_configured(env) -> bool:
+    return _activity_credentials(env) is not None
 
 
 async def _fetch_discord_instance(app_id: str, instance_id: str, token: str) -> object:
@@ -35,15 +40,14 @@ async def _fetch_discord_instance(app_id: str, instance_id: str, token: str) -> 
     return json.loads(await response.text())
 
 
-async def verified_e2e_activity_channel(env, instance_id: str) -> str | None:
-    if not e2e_calendar_instance_auth_enabled(env) or not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
+async def verified_activity_channel(env, instance_id: str) -> str | None:
+    if not isinstance(instance_id, str) or not _INSTANCE_ID.fullmatch(instance_id):
         return None
 
-    app_id = _env_text(env, "DISCORD_APPLICATION_ID")
-    guild_id = _env_text(env, "DISCORD_GUILD_ID")
-    token = _env_text(env, "DISCORD_TOKEN")
-    if not _DISCORD_ID.fullmatch(app_id) or not _DISCORD_ID.fullmatch(guild_id) or not token or any(ch.isspace() for ch in token):
+    credentials = _activity_credentials(env)
+    if credentials is None:
         return None
+    app_id, guild_id, token = credentials
 
     try:
         instance = await asyncio.wait_for(

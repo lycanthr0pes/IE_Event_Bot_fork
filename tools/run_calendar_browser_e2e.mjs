@@ -76,7 +76,6 @@ async function startWorker(t, publicKey, api, { activity = false } = {}) {
         DISCORD_APPLICATION_ID: applicationId,
         DISCORD_CALENDAR_ACTIVITY_ENABLED: 'true',
         DISCORD_TOKEN: 'calendar-browser-test-discord',
-        E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED: 'true',
         NOTION_DISCORD_CALENDAR_ID: '3'.repeat(32),
       } : {}),
       NOTION_EVENT_ID: '1'.repeat(32),
@@ -191,19 +190,6 @@ function calendarOpenButton(message) {
   return button;
 }
 
-function activityProxyHeaders(privateKey, expiresAt) {
-  const timestamp = Math.floor(Date.now() / 1_000);
-  const payload = Buffer.from(JSON.stringify({
-    created_at: timestamp,
-    expires_at: expiresAt ?? timestamp + 300,
-  }));
-  return {
-    'X-Discord-Proxy-Payload': payload.toString('base64'),
-    'X-Signature-Timestamp': String(timestamp),
-    'X-Signature-Ed25519': sign(null, payload, privateKey).toString('base64'),
-  };
-}
-
 function activityParentPage() {
   const launch = new URL(activityProxyOrigin);
   launch.search = new URLSearchParams({
@@ -238,8 +224,7 @@ function activityParentPage() {
     </script>`;
 }
 
-async function installActivityProxy(context, origin, privateKey, { signed }) {
-  const state = { ready: false };
+async function installActivityProxy(context, origin) {
   await context.route('**/*', async (route) => {
     const target = new URL(route.request().url());
     if (target.origin === discordOrigin && target.pathname === `/channels/100/${activityChannelId}`) {
@@ -247,13 +232,8 @@ async function installActivityProxy(context, origin, privateKey, { signed }) {
       return;
     }
     if (target.origin === activityProxyOrigin) {
-      const headers = route.request().headers();
-      if (signed && state.ready && target.pathname === '/activity') {
-        Object.assign(headers, activityProxyHeaders(privateKey));
-      }
       const response = await route.fetch({
         url: new URL(target.pathname + target.search, origin).toString(),
-        headers,
         maxRedirects: 0,
       });
       await route.fulfill({ response });
@@ -261,7 +241,6 @@ async function installActivityProxy(context, origin, privateKey, { signed }) {
     }
     await route.abort('blockedbyclient');
   });
-  return state;
 }
 
 function discordDayMenu(message, day) {
@@ -388,9 +367,9 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
     assert.deepEqual(activityCommand, { type: 12 });
     const otherCommand = await sendCalendarCommand(desktop.request, activityOrigin, privateKey, '201', 'other-activity-calendar', 11);
     assert.deepEqual(otherCommand, { type: 12 });
-    const otherActivity = await desktop.request.get(`${activityOrigin}/?channel_id=201`, {
-      headers: activityProxyHeaders(privateKey),
-    });
+    const otherActivity = await desktop.request.get(
+      `${activityOrigin}/activity?instance_id=i-303-gc-100-201&channel_id=${activityChannelId}`,
+    );
     assert.equal(otherActivity.status(), 200);
     assert.match(await otherActivity.text(), /<h1>2026年11月<\/h1>/u);
 
@@ -399,94 +378,82 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
       assert.equal(view.status(), 401);
       assert.doesNotMatch(await view.text(), /内部確認会|内部会議室|手動確認会|手動テスト会場|定例会/u);
     }
-    const unsignedData = await desktop.request.get(
-      `${activityOrigin}/activity?frame_id=${activityFrameId}&instance_id=i-301-gc-100-200&channel_id=${activityChannelId}`,
-    );
-    assert.equal(unsignedData.status(), 401);
-    assert.doesNotMatch(await unsignedData.text(), /手動確認会|手動定例会/u);
-    const expired = await desktop.request.get(`${activityOrigin}/activity?year=2026&month=12&instance_id=${activityInstanceId}`, {
-      headers: activityProxyHeaders(privateKey, Math.floor(Date.now() / 1_000) - 1),
-    });
-    assert.equal(expired.status(), 401);
-    assert.doesNotMatch(await expired.text(), /内部確認会|内部会議室|手動確認会|手動テスト会場|定例会/u);
-    const publicView = await desktop.request.get(`${activityOrigin}/calendar?year=2026&month=12`, {
-      headers: activityProxyHeaders(privateKey),
-    });
+    for (const instanceId of ['i-301-gc-100-200', 'i-302-gc-999-200']) {
+      const inactive = await desktop.request.get(
+        `${activityOrigin}/activity?instance_id=${instanceId}&channel_id=${activityChannelId}&year=2026&month=12`,
+      );
+      assert.equal(inactive.status(), 401);
+      assert.doesNotMatch(await inactive.text(), /内部確認会|内部会議室|手動確認会|手動テスト会場|定例会/u);
+    }
+    const publicView = await desktop.request.get(`${activityOrigin}/calendar?year=2026&month=12`);
     assert.equal(publicView.status(), 200);
     const publicCalendar = await publicView.text();
     assert.match(publicCalendar, /冬の交流会/u);
     assert.doesNotMatch(publicCalendar, /内部確認会|内部会議室|手動確認会|手動テスト会場|定例会/u);
 
-    for (const [signed, name] of [
-      [true, '署名付きリクエストで指定月の予定を取得する'],
-      [false, '署名が届かない場合は起動中の Activity を照合して指定月の予定を取得する'],
-    ]) {
-      await activityTest.test(name, async (calendarTest) => {
-        const embedded = await browser.newContext({ ...browserOptions, viewport: { width: 1240, height: 820 } });
-        embedded.setDefaultTimeout(browserTimeout);
-        calendarTest.after(() => embedded.close());
-        const proxy = await installActivityProxy(embedded, activityOrigin, privateKey, { signed });
-        const page = await embedded.newPage();
-        const hostPage = `${discordOrigin}/channels/100/${activityChannelId}`;
-        const [launchResponse, hostResponse] = await Promise.all([
-          page.waitForResponse((response) => {
-            const target = new URL(response.url());
-            return target.origin === activityProxyOrigin && target.pathname === '/';
-          }),
-          page.goto(hostPage),
-        ]);
-        assert.equal(hostResponse.status(), 200);
-        assert.equal(launchResponse.status(), 200);
-        assert.doesNotMatch(await launchResponse.text(), /手動確認会|手動定例会/u);
-        const activity = page.frameLocator('iframe[title="Discord Activity"]');
-        await page.waitForFunction(() => window.activityHandshake);
-        assert.deepEqual(await page.evaluate(() => window.activityHandshake), {
-          v: 1,
-          encoding: 'json',
-          client_id: applicationId,
-          frame_id: activityFrameId,
-        });
-        const isActivityResponse = (response) => {
+    await activityTest.test('起動中の Activity を照合して指定月の予定を取得する', async (calendarTest) => {
+      const embedded = await browser.newContext({ ...browserOptions, viewport: { width: 1240, height: 820 } });
+      embedded.setDefaultTimeout(browserTimeout);
+      calendarTest.after(() => embedded.close());
+      await installActivityProxy(embedded, activityOrigin);
+      const page = await embedded.newPage();
+      const hostPage = `${discordOrigin}/channels/100/${activityChannelId}`;
+      const [launchResponse, hostResponse] = await Promise.all([
+        page.waitForResponse((response) => {
           const target = new URL(response.url());
-          return target.origin === activityProxyOrigin && target.pathname === '/activity';
-        };
-        proxy.ready = true;
-        const [calendarResponse] = await Promise.all([
-          page.waitForResponse(isActivityResponse),
-          page.evaluate(() => window.sendActivityReady()),
-        ]);
-        assert.equal(calendarResponse.status(), 200);
-        const calendarParameters = new URL(calendarResponse.url()).searchParams;
-        assert.equal(calendarParameters.get('channel_id'), activityChannelId);
-        assert.equal(calendarParameters.get('instance_id'), activityInstanceId);
-        await activity.getByRole('heading', { name: '2026年12月', exact: true }).waitFor();
-        assert.equal(await activity.getByRole('group', { name: '日付を選択' }).getByRole('button').count(), 31);
-        await activity.getByRole('button', { name: /^12月18日/ }).click();
-        const details = activity.getByRole('complementary', { name: '日別の予定' }).locator('[data-day-panel]:visible');
-        await details.getByText('手動確認会', { exact: true }).waitFor();
-        await details.getByText('17:00〜18:00', { exact: true }).waitFor();
-        await details.getByText('手動テスト会場', { exact: true }).waitFor();
-        await details.getByText('手動定例会', { exact: true }).waitFor();
-        assert.equal(await activity.getByText('定例会', { exact: true }).count(), 0);
-        assert.doesNotMatch(await activity.locator('main').textContent(), /内部確認会|内部会議室|冬の交流会|第2会議室|残存した旧定例会/u);
-        const [nextMonth] = await Promise.all([
-          page.waitForResponse(isActivityResponse),
-          activity.getByRole('button', { name: '翌月', exact: true }).click(),
-        ]);
-        assert.equal(nextMonth.status(), 200);
-        assert.equal(new URL(nextMonth.url()).searchParams.get('instance_id'), activityInstanceId);
-        await activity.getByRole('heading', { name: '2027年1月', exact: true }).waitFor();
-        await details.getByText('予定なし', { exact: true }).waitFor();
-        assert.equal(page.url(), hostPage);
-        assert.equal(embedded.pages().length, 1);
-        assert.deepEqual(await embedded.cookies(), []);
-        const viewUrl = new URL(page.frames().find((frame) => frame.parentFrame() === page.mainFrame()).url());
-        assert.equal(viewUrl.origin, activityProxyOrigin);
-        assert.equal(viewUrl.pathname, '/');
-        assert.equal(viewUrl.searchParams.get('frame_id'), activityFrameId);
-        assert.equal(viewUrl.searchParams.get('year'), '2027');
-        assert.equal(viewUrl.searchParams.get('month'), '1');
+          return target.origin === activityProxyOrigin && target.pathname === '/';
+        }),
+        page.goto(hostPage),
+      ]);
+      assert.equal(hostResponse.status(), 200);
+      assert.equal(launchResponse.status(), 200);
+      assert.doesNotMatch(await launchResponse.text(), /手動確認会|手動定例会/u);
+      const activity = page.frameLocator('iframe[title="Discord Activity"]');
+      await page.waitForFunction(() => window.activityHandshake);
+      assert.deepEqual(await page.evaluate(() => window.activityHandshake), {
+        v: 1,
+        encoding: 'json',
+        client_id: applicationId,
+        frame_id: activityFrameId,
       });
-    }
+      const isActivityResponse = (response) => {
+        const target = new URL(response.url());
+        return target.origin === activityProxyOrigin && target.pathname === '/activity';
+      };
+      const [calendarResponse] = await Promise.all([
+        page.waitForResponse(isActivityResponse),
+        page.evaluate(() => window.sendActivityReady()),
+      ]);
+      assert.equal(calendarResponse.status(), 200);
+      const calendarParameters = new URL(calendarResponse.url()).searchParams;
+      assert.equal(calendarParameters.get('instance_id'), activityInstanceId);
+      await activity.getByRole('heading', { name: '2026年12月', exact: true }).waitFor();
+      assert.equal(await activity.getByRole('group', { name: '日付を選択' }).getByRole('button').count(), 31);
+      await activity.getByRole('button', { name: /^12月18日/ }).click();
+      const details = activity.getByRole('complementary', { name: '日別の予定' }).locator('[data-day-panel]:visible');
+      await details.getByText('手動確認会', { exact: true }).waitFor();
+      await details.getByText('17:00〜18:00', { exact: true }).waitFor();
+      await details.getByText('手動テスト会場', { exact: true }).waitFor();
+      await details.getByText('手動定例会', { exact: true }).waitFor();
+      assert.equal(await activity.getByText('定例会', { exact: true }).count(), 0);
+      assert.doesNotMatch(await activity.locator('main').textContent(), /内部確認会|内部会議室|冬の交流会|第2会議室|残存した旧定例会/u);
+      const [nextMonth] = await Promise.all([
+        page.waitForResponse(isActivityResponse),
+        activity.getByRole('button', { name: '翌月', exact: true }).click(),
+      ]);
+      assert.equal(nextMonth.status(), 200);
+      assert.equal(new URL(nextMonth.url()).searchParams.get('instance_id'), activityInstanceId);
+      await activity.getByRole('heading', { name: '2027年1月', exact: true }).waitFor();
+      await details.getByText('予定なし', { exact: true }).waitFor();
+      assert.equal(page.url(), hostPage);
+      assert.equal(embedded.pages().length, 1);
+      assert.deepEqual(await embedded.cookies(), []);
+      const viewUrl = new URL(page.frames().find((frame) => frame.parentFrame() === page.mainFrame()).url());
+      assert.equal(viewUrl.origin, activityProxyOrigin);
+      assert.equal(viewUrl.pathname, '/');
+      assert.equal(viewUrl.searchParams.get('frame_id'), activityFrameId);
+      assert.equal(viewUrl.searchParams.get('year'), '2027');
+      assert.equal(viewUrl.searchParams.get('month'), '1');
+    });
   });
 });

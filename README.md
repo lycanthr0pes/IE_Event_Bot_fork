@@ -62,7 +62,7 @@ Google Calendar webhook と Discord Bot を入口にして、差分同期、通�
 - `GET /calendar`
   - 外部公開対象の予定を表示
 - `GET /`、`GET /activity`
-  - Discord Activity 有効時に、署名付きプロキシ経由で内部イベント DB の予定を表示
+  - 対象サーバーで起動中の Discord Activity に内部イベント DB の予定を表示
 - `GET|POST /sync/all` (`/gcal/sync` はエイリアス)
   - 全体同期ディスパッチ
 - `GET|POST /sync/discord-notion`
@@ -130,11 +130,11 @@ Discord と Notion に反映され、変更通知の処理が終わると `反�
 
 ### 4.4 Discord Activity のカレンダー
 
-`/calendar` を実行すると、Discord アプリ内でカレンダーが直接開きます。7列のカレンダー上で日付を押すと、コマンドと同じ Notion DB の予定を表示します。起動時は、そのチャンネルで直近のコマンドが指定した年月を使います。Activity を起動できる利用者は、追加のログインなしで予定を確認できます。
+`/calendar` を実行すると、Discord アプリ内でカレンダーが直接開きます。7列のカレンダー上で日付を押すと、コマンドと同じ Notion DB の予定を表示します。Worker は Discord API で対象サーバーの起動中の Activity を照合します。起動時は、照合したチャンネルで直近のコマンドが指定した年月を使います。
 
-1. Discord Developer Portal で、`/calendar` と同じアプリの **Enable Activities** とプロキシ署名（**Proxy Authentication**）を有効にします。[起動と URL Mapping](https://docs.discord.com/developers/activities/building-an-activity#step-4-running-your-app-in-discord)・[プロキシ署名の仕様](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#validating-proxy-request-headers)
+1. Discord Developer Portal で、`/calendar` と同じアプリの **Enable Activities** を有効にします。[起動と URL Mapping](https://docs.discord.com/developers/activities/building-an-activity#step-4-running-your-app-in-discord)
 2. **URL Mappings** でプレフィックス `/` のターゲットに Worker のホスト名を指定します。
-3. Worker に `DISCORD_APPLICATION_ID`、同じアプリの `DISCORD_APPLICATION_PUBLIC_KEY`、`DISCORD_CALENDAR_ACTIVITY_ENABLED=true` を設定します。予定の取得には既存の `NOTION_TOKEN` を使います。E2E の手動テスト用 DB にもこの Notion インテグレーションの読み取り権限が必要です。
+3. Worker に `DISCORD_CALENDAR_ACTIVITY_ENABLED=true`、`DISCORD_APPLICATION_ID`、`DISCORD_GUILD_ID` と、同じアプリの Bot トークン `DISCORD_TOKEN` を設定します。予定の取得には既存の `NOTION_TOKEN` を使います。E2E の手動テスト用 DB にもこの Notion インテグレーションの読み取り権限が必要です。[Activity インスタンスの確認](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#using-the-activity-instance-api)
 
 ## 5. Cron 実行
 

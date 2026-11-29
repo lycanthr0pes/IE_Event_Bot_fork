@@ -289,7 +289,7 @@ _ACTIVITY_SCRIPT = """
         window.removeEventListener("message", onReady);
         window.clearTimeout(readyTimeout);
         const url = new URL("/activity", window.location.origin);
-        for (const key of ["channel_id", "year", "month", "day"]) {
+        for (const key of ["year", "month", "day"]) {
           for (const value of parameters.getAll(key)) {
             url.searchParams.append(key, value);
           }
