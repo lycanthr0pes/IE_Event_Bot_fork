@@ -18,6 +18,7 @@ const applicationId = '800';
 const discordOrigin = 'https://discord.com';
 const activityProxyOrigin = `https://${applicationId}.discordsays.com`;
 const activityFrameId = 'calendar-frame';
+const activityChannelId = '200';
 
 async function localPort() {
   const server = createServer().listen(0, host);
@@ -59,6 +60,12 @@ async function startWorker(t, publicKey, api, { activity = false } = {}) {
     main: 'src/calendar_browser_e2e.py',
     compatibility_date: '2026-03-07',
     compatibility_flags: ['python_workers'],
+    ...(activity ? {
+      durable_objects: {
+        bindings: [{ name: 'SYNC_COORDINATOR', class_name: 'SyncCoordinator' }],
+      },
+      migrations: [{ tag: 'v1-sync-coordinator', new_sqlite_classes: ['SyncCoordinator'] }],
+    } : {}),
     vars: {
       DISCORD_APPLICATION_PUBLIC_KEY: publicKey,
       DISCORD_GUILD_ID: '100',
@@ -138,8 +145,8 @@ async function waitDiscordMessage(api, origin, token) {
   throw new Error('Discord のメッセージが更新されませんでした。');
 }
 
-async function discordCalendar(api, origin, privateKey, channel, token) {
-  const response = await sendInteraction(api, origin, privateKey, {
+function sendCalendarCommand(api, origin, privateKey, channel, token, month = 12) {
+  return sendInteraction(api, origin, privateKey, {
     type: 2,
     token,
     application_id: applicationId,
@@ -149,9 +156,13 @@ async function discordCalendar(api, origin, privateKey, channel, token) {
     data: {
       type: 1,
       name: 'calendar',
-      options: [{ name: 'year', type: 4, value: 2026 }, { name: 'month', type: 4, value: 12 }],
+      options: [{ name: 'year', type: 4, value: 2026 }, { name: 'month', type: 4, value: month }],
     },
   });
+}
+
+async function discordCalendar(api, origin, privateKey, channel, token) {
+  const response = await sendCalendarCommand(api, origin, privateKey, channel, token);
   assert.deepEqual(response, { type: 5, data: { flags: 64 } });
 
   const message = await waitDiscordMessage(api, origin, token);
@@ -176,23 +187,6 @@ function calendarOpenButton(message) {
   return button;
 }
 
-async function launchCalendarActivity(api, origin, privateKey) {
-  const message = await discordCalendar(api, origin, privateKey, '200', 'activity-calendar');
-  const button = calendarOpenButton(message);
-  assert.equal(typeof button.custom_id, 'string');
-  assert.equal(button.url, undefined);
-  return sendInteraction(api, origin, privateKey, {
-    type: 3,
-    token: 'activity-launch',
-    application_id: applicationId,
-    guild_id: '100',
-    channel_id: '200',
-    member: { user: { id: '999' } },
-    message: { flags: 64 },
-    data: { component_type: 2, custom_id: button.custom_id },
-  });
-}
-
 function activityProxyHeaders(privateKey, expiresAt) {
   const timestamp = Math.floor(Date.now() / 1_000);
   const payload = Buffer.from(JSON.stringify({
@@ -211,9 +205,9 @@ function activityParentPage() {
   launch.search = new URLSearchParams({
     frame_id: activityFrameId,
     instance_id: 'calendar-instance',
+    guild_id: '100',
+    channel_id: activityChannelId,
     platform: 'desktop',
-    year: '2026',
-    month: '12',
   });
   return `<!doctype html>
     <title>Discord Activity テスト</title>
@@ -240,7 +234,7 @@ function activityParentPage() {
 async function installActivityProxy(context, origin, privateKey) {
   await context.route('**/*', async (route) => {
     const target = new URL(route.request().url());
-    if (target.origin === discordOrigin && target.pathname === '/channels/100/200') {
+    if (target.origin === discordOrigin && target.pathname === `/channels/100/${activityChannelId}`) {
       await route.fulfill({ contentType: 'text/html; charset=utf-8', body: activityParentPage() });
       return;
     }
@@ -375,10 +369,17 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
     }
   });
 
-  await t.test('Discord 内で Activity を開き、日付を選ぶと内部予定が表示される', async (activityTest) => {
+  await t.test('/calendar から直接 Activity を開き、指定月の日付を押すと内部予定が表示される', async (activityTest) => {
     const activityOrigin = await startWorker(activityTest, publicKeyHex, desktop.request, { activity: true });
-    const response = await launchCalendarActivity(desktop.request, activityOrigin, privateKey);
-    assert.deepEqual(response, { type: 12 });
+    const activityCommand = await sendCalendarCommand(desktop.request, activityOrigin, privateKey, activityChannelId, 'activity-calendar');
+    assert.deepEqual(activityCommand, { type: 12 });
+    const otherCommand = await sendCalendarCommand(desktop.request, activityOrigin, privateKey, '201', 'other-activity-calendar', 11);
+    assert.deepEqual(otherCommand, { type: 12 });
+    const otherActivity = await desktop.request.get(`${activityOrigin}/?channel_id=201`, {
+      headers: activityProxyHeaders(privateKey),
+    });
+    assert.equal(otherActivity.status(), 200);
+    assert.match(await otherActivity.text(), /<h1>2026年11月<\/h1>/u);
 
     for (const prefix of ['/', '/activity']) {
       const view = await desktop.request.get(`${activityOrigin}${prefix}?year=2026&month=12`);
@@ -403,7 +404,7 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
     activityTest.after(() => embedded.close());
     await installActivityProxy(embedded, activityOrigin, privateKey);
     const page = await embedded.newPage();
-    const hostPage = `${discordOrigin}/channels/100/200`;
+    const hostPage = `${discordOrigin}/channels/100/${activityChannelId}`;
     assert.equal((await page.goto(hostPage)).status(), 200);
     const activity = page.frameLocator('iframe[title="Discord Activity"]');
     await page.waitForFunction(() => window.activityHandshake);

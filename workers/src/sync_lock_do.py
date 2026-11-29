@@ -185,6 +185,10 @@ class SyncCoordinator(DurableObject):
         action = str(payload.get("action") or "").strip().lower()
         now = time.time()
 
+        if action in ("save_activity_month", "load_activity_month"):
+            from discord_calendar_launch import activity_month_action
+            return await activity_month_action(self.ctx.storage, action, payload, now)
+
         if action == "enqueue_google_webhook":
             from google_webhook_queue import queue_action
             return await queue_action(self.ctx.storage, payload)

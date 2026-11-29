@@ -6,11 +6,12 @@ import json
 import re
 import time
 from datetime import datetime
-from urllib.parse import urlsplit
+from urllib.parse import parse_qs, urlencode, urlsplit
 
 from workers import Response
 
 from discord_calendar_data import CALENDAR_TIMEZONE, CalendarReadError
+from discord_calendar_launch import load_activity_month
 from discord_calendar_web import _CALENDAR_TIMEOUT, _date_selection, _response
 from discord_calendar_web_view import (
     calendar_activity_script,
@@ -99,8 +100,15 @@ async def serve_calendar_activity(env, request, *, path: str, method: str) -> Re
         return _activity_notice(401, "カレンダーを表示できません", "Discord からカレンダーを開き直してください。")
 
     today = datetime.fromtimestamp(now, CALENDAR_TIMEZONE).date()
+    query = urlsplit(request.url).query
     try:
-        year, month, day = _date_selection(urlsplit(request.url).query, today, activity=True)
+        params = parse_qs(query, keep_blank_values=True, max_num_fields=32)
+        channels = params.get("channel_id", [])
+        if len(channels) == 1 and params.keys().isdisjoint(("year", "month", "day")):
+            launch_month = await load_activity_month(env, channels[0])
+            if launch_month is not None:
+                query = urlencode({"year": launch_month[0], "month": launch_month[1]})
+        year, month, day = _date_selection(query, today, activity=True)
     except ValueError:
         return _activity_notice(400, "日付が正しくありません", "年・月・日の指定を確認してください。")
 

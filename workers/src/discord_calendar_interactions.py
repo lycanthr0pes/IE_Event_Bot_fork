@@ -14,6 +14,7 @@ from workers import fetch
 
 from discord_calendar_activity import calendar_activity_enabled
 from discord_calendar_data import CALENDAR_TIMEZONE, MAX_CALENDAR_YEAR, MIN_CALENDAR_YEAR, CalendarReadError
+from discord_calendar_launch import save_activity_month
 from discord_calendar_view import _control_id, render_calendar, render_calendar_error
 from discord_calendar_web import calendar_web_url
 from discord_signature import verify_ed25519 as _verify_ed25519
@@ -253,9 +254,13 @@ async def handle_calendar_interaction(env, ctx, request, *, method: str) -> tupl
     application_id, token = payload.get("application_id"), payload.get("token")
     if not _snowflake(application_id) or not isinstance(token, str) or not 1 <= len(token) <= 1024:
         return {"ok": False, "error": "invalid_interaction"}, 400
-    if selection.launch_activity:
-        if not _activity_available(env, application_id):
+    activity_available = _activity_available(env, application_id)
+    if selection.launch_activity or (interaction_type == 2 and activity_available):
+        if not activity_available:
             return _private_response("カレンダーの Activity を利用できません。")
+        channel_id = payload.get("channel_id") or _object(payload.get("channel")).get("id")
+        if _snowflake(channel_id):
+            await save_activity_month(env, channel_id, selection.year, selection.month)
         return {"type": _LAUNCH_ACTIVITY}, 200
     work = _render_and_edit(env, selection, today, user_id, application_id, token)
     try:

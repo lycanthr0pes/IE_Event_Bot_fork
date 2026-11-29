@@ -344,35 +344,36 @@ def test_calendar_web_link_with_invalid_origin_preserves_response(worker, monkey
     assert [button["label"] for button in _controls(edits[0])] == ["前月", "今月", "翌月", "更新"]
 
 
-def test_calendar_open_button_launches_activity_in_discord(worker, monkeypatch):
-    worker.env.DISCORD_CALENDAR_ORIGIN = "https://calendar.test"
-    worker.env.NOTION_EVENT_ID = "a" * 32
+@pytest.mark.parametrize("location", ["channel", "channel_id"])
+@pytest.mark.parametrize("options", [(), (_option("year", 2027), _option("month", 4))])
+def test_calendar_command_launches_activity_in_discord(worker, monkeypatch, location, options):
     worker.env.DISCORD_APPLICATION_ID = "800"
     worker.env.DISCORD_CALENDAR_ACTIVITY_ENABLED = "true"
-    edits = []
+    months = []
 
-    async def read_internal_month(*args):
-        return {}
+    async def save_month(env, channel_id, year, month):
+        assert env is worker.env
+        months.append((channel_id, year, month))
+        return True
 
-    async def edit_response(application_id, token, response):
-        edits.append(response)
-
-    monkeypatch.setattr(interactions, "read_internal_month", read_internal_month)
-    monkeypatch.setattr(interactions, "_edit_response", edit_response)
-    assert _invoke(worker, _request(_payload())) == (200, {"type": 5, "data": {"flags": 64}})
-    asyncio.run(worker.ctx.finish())
-
-    navigation = edits[0]["components"][0]["components"]
-    assert [button["label"] for button in navigation] == ["前月", "今月", "翌月", "更新", "カレンダーを開く"]
-    launch = navigation[-1]
-    assert launch == {
-        "type": 2, "style": 1, "label": "カレンダーを開く", "custom_id": "iecal:show:2026-12:999:0:0:activity",
-    }
-    payload = _component(launch["custom_id"])
+    monkeypatch.setattr(interactions, "save_activity_month", save_month)
+    payload = _payload(*options)
+    if location == "channel_id":
+        payload["channel_id"] = payload.pop("channel")["id"]
     del payload["member"]["permissions"]
+
     assert _invoke(worker, _request(payload)) == (200, {"type": 12})
     assert not worker.ctx.tasks
-    assert len(edits) == 1
+    assert months == [(_CHANNEL, 2027, 4) if options else (_CHANNEL, 2026, 12)]
+
+
+def test_old_calendar_open_button_still_launches_activity(worker):
+    worker.env.DISCORD_APPLICATION_ID = "800"
+    worker.env.DISCORD_CALENDAR_ACTIVITY_ENABLED = "true"
+    payload = _component("iecal:show:2026-12:999:0:0:activity")
+
+    assert _invoke(worker, _request(payload)) == (200, {"type": 12})
+    assert not worker.ctx.tasks
 
 
 @pytest.mark.parametrize("problem", ["signature", "guild", "owner", "public_message", "disabled", "application"])

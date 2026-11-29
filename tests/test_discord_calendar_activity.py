@@ -67,6 +67,32 @@ def test_activity_accepts_verified_proxy_and_displays_internal_calendar(worker, 
     assert "Set-Cookie" not in response.headers
 
 
+def test_activity_initial_month_uses_command_channel(worker, monkeypatch):
+    headers, _ = _proxy_headers()
+    months = []
+
+    async def verify(*args):
+        return True
+
+    async def load_month(env, channel_id):
+        assert env is worker.env and channel_id == "200"
+        return 2027, 4
+
+    async def read_month(env, year, month):
+        months.append((year, month))
+        return {}
+
+    monkeypatch.setattr(activity, "verify_ed25519", verify)
+    monkeypatch.setattr(activity, "load_activity_month", load_month)
+    monkeypatch.setattr(activity, "read_internal_month", read_month)
+    url = f"{_ORIGIN}/?frame_id=frame&instance_id=instance&channel_id=200"
+    response = asyncio.run(worker.fetch(Request(url, headers=headers)))
+
+    assert response.status == 200
+    assert '<button class="day"' in asyncio.run(response.text())
+    assert months == [(2027, 4)]
+
+
 @pytest.mark.parametrize("reason", ("missing", "expired", "future", "timestamp", "payload", "signature", "other_key"))
 def test_unverified_activity_never_reads_internal_calendar(worker, monkeypatch, reason):
     headers, _ = _proxy_headers()
@@ -92,7 +118,8 @@ def test_unverified_activity_never_reads_internal_calendar(worker, monkeypatch, 
 
     monkeypatch.setattr(activity, "verify_ed25519", verify)
     monkeypatch.setattr(activity, "read_internal_month", unexpected_read)
-    response = asyncio.run(worker.fetch(Request(_ORIGIN + "/activity", headers=headers)))
+    monkeypatch.setattr(activity, "load_activity_month", unexpected_read)
+    response = asyncio.run(worker.fetch(Request(_ORIGIN + "/?channel_id=200", headers=headers)))
     assert response.status == 401
 
 

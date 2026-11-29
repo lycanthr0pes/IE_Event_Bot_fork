@@ -8,6 +8,10 @@ from workers import Response
 import discord_calendar_interactions
 import notion_calendar_data
 from entry import Default as Application
+from sync_lock_do import SyncCoordinator
+
+
+__all__ = ["Default", "SyncCoordinator"]
 
 
 _PUBLIC_DATABASE = "1" * 32
