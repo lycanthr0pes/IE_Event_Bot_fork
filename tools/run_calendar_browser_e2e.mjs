@@ -18,6 +18,7 @@ const applicationId = '800';
 const discordOrigin = 'https://discord.com';
 const activityProxyOrigin = `https://${applicationId}.discordsays.com`;
 const activityFrameId = 'calendar-frame';
+const activityInstanceId = 'calendar-instance';
 const activityChannelId = '200';
 
 async function localPort() {
@@ -205,7 +206,7 @@ function activityParentPage() {
   const launch = new URL(activityProxyOrigin);
   launch.search = new URLSearchParams({
     frame_id: activityFrameId,
-    instance_id: 'calendar-instance',
+    instance_id: activityInstanceId,
     guild_id: '100',
     channel_id: activityChannelId,
     platform: 'desktop',
@@ -227,12 +228,16 @@ function activityParentPage() {
           window.activityHandshake = payload;
         }
       });
+      window.sendActivityReady = () => {
+        activity.contentWindow.postMessage([1, {cmd: "DISPATCH", evt: "READY", data: {}}], activityOrigin);
+      };
       activity.src = ${JSON.stringify(launch.toString())};
       window.addEventListener("DOMContentLoaded", () => document.body.append(activity));
     </script>`;
 }
 
 async function installActivityProxy(context, origin, privateKey) {
+  const state = { ready: false };
   await context.route('**/*', async (route) => {
     const target = new URL(route.request().url());
     if (target.origin === discordOrigin && target.pathname === `/channels/100/${activityChannelId}`) {
@@ -240,9 +245,13 @@ async function installActivityProxy(context, origin, privateKey) {
       return;
     }
     if (target.origin === activityProxyOrigin) {
+      const headers = route.request().headers();
+      if (state.ready && target.pathname === '/activity') {
+        Object.assign(headers, activityProxyHeaders(privateKey));
+      }
       const response = await route.fetch({
         url: new URL(target.pathname + target.search, origin).toString(),
-        headers: { ...route.request().headers(), ...activityProxyHeaders(privateKey) },
+        headers,
         maxRedirects: 0,
       });
       await route.fulfill({ response });
@@ -250,6 +259,7 @@ async function installActivityProxy(context, origin, privateKey) {
     }
     await route.abort('blockedbyclient');
   });
+  return state;
 }
 
 function discordDayMenu(message, day) {
@@ -370,7 +380,7 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
     }
   });
 
-  await t.test('/calendar から直接 Activity を開き、指定月の日付を押すと手動テスト用の予定が表示される', async (activityTest) => {
+  await t.test('Activity の起動後に署名付きリクエストで指定月の予定を表示する', async (activityTest) => {
     const activityOrigin = await startWorker(activityTest, publicKeyHex, desktop.request, { activity: true });
     const activityCommand = await sendCalendarCommand(desktop.request, activityOrigin, privateKey, activityChannelId, 'activity-calendar');
     assert.deepEqual(activityCommand, { type: 12 });
@@ -387,6 +397,11 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
       assert.equal(view.status(), 401);
       assert.doesNotMatch(await view.text(), /内部確認会|内部会議室|手動確認会|手動テスト会場|定例会/u);
     }
+    const unsignedData = await desktop.request.get(
+      `${activityOrigin}/activity?frame_id=${activityFrameId}&instance_id=${activityInstanceId}&channel_id=${activityChannelId}`,
+    );
+    assert.equal(unsignedData.status(), 401);
+    assert.doesNotMatch(await unsignedData.text(), /手動確認会|手動定例会/u);
     const expired = await desktop.request.get(`${activityOrigin}/activity?year=2026&month=12`, {
       headers: activityProxyHeaders(privateKey, Math.floor(Date.now() / 1_000) - 1),
     });
@@ -403,10 +418,19 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
     const embedded = await browser.newContext({ ...browserOptions, viewport: { width: 1240, height: 820 } });
     embedded.setDefaultTimeout(browserTimeout);
     activityTest.after(() => embedded.close());
-    await installActivityProxy(embedded, activityOrigin, privateKey);
+    const proxy = await installActivityProxy(embedded, activityOrigin, privateKey);
     const page = await embedded.newPage();
     const hostPage = `${discordOrigin}/channels/100/${activityChannelId}`;
-    assert.equal((await page.goto(hostPage)).status(), 200);
+    const [launchResponse, hostResponse] = await Promise.all([
+      page.waitForResponse((response) => {
+        const target = new URL(response.url());
+        return target.origin === activityProxyOrigin && target.pathname === '/';
+      }),
+      page.goto(hostPage),
+    ]);
+    assert.equal(hostResponse.status(), 200);
+    assert.equal(launchResponse.status(), 200);
+    assert.doesNotMatch(await launchResponse.text(), /手動確認会|手動定例会/u);
     const activity = page.frameLocator('iframe[title="Discord Activity"]');
     await page.waitForFunction(() => window.activityHandshake);
     assert.deepEqual(await page.evaluate(() => window.activityHandshake), {
@@ -415,6 +439,16 @@ test('カレンダーのブラウザー E2E', { timeout: 90_000 }, async (t) => 
       client_id: applicationId,
       frame_id: activityFrameId,
     });
+    proxy.ready = true;
+    const [calendarResponse] = await Promise.all([
+      page.waitForResponse((response) => {
+        const target = new URL(response.url());
+        return target.origin === activityProxyOrigin && target.pathname === '/activity';
+      }),
+      page.evaluate(() => window.sendActivityReady()),
+    ]);
+    assert.equal(calendarResponse.status(), 200);
+    assert.equal(new URL(calendarResponse.url()).searchParams.get('channel_id'), activityChannelId);
     await activity.getByRole('heading', { name: '2026年12月', exact: true }).waitFor();
     assert.equal(await activity.getByRole('group', { name: '日付を選択' }).getByRole('button').count(), 31);
     await activity.getByRole('button', { name: /^12月18日/ }).click();

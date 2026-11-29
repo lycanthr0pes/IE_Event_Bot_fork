@@ -17,7 +17,7 @@ from tests.fakes import Request
 _NOW = int(datetime(2026, 11, 28, tzinfo=timezone.utc).timestamp())
 _ORIGIN = "https://worker.example"
 _PUBLIC_KEY = "01" * 32
-_SIGNATURE = b"\x02" * 64
+_SIGNATURE = b"\xff" * 64
 
 
 @pytest.fixture
@@ -31,19 +31,34 @@ def worker(monkeypatch):
     return instance
 
 
-def _proxy_headers(*, created=_NOW, expires=_NOW + 60, encoding="base64"):
-    payload = json.dumps({"created_at": created, "expires_at": expires}, separators=(",", ":")).encode()
+def _proxy_headers(*, created=_NOW, expires=_NOW + 60, encoding="base64", padding=True):
+    payload = json.dumps(
+        {"created_at": created, "expires_at": expires, "context": "🚀"},
+        ensure_ascii=False, separators=(",", ":"),
+    ).encode()
+    encoder = base64.urlsafe_b64encode if encoding == "base64url" else base64.b64encode
+
+    def encode(raw):
+        value = encoder(raw).decode()
+        return value if padding else value.rstrip("=")
+
     headers = {
-        "X-Discord-Proxy-Payload": base64.b64encode(payload).decode(),
-        "X-Signature-Ed25519": _SIGNATURE.hex() if encoding == "hex" else base64.b64encode(_SIGNATURE).decode(),
+        "X-Discord-Proxy-Payload": encode(payload),
+        "X-Signature-Ed25519": _SIGNATURE.hex() if encoding == "hex" else encode(_SIGNATURE),
         "X-Signature-Timestamp": str(created),
     }
     return headers, payload
 
 
-@pytest.mark.parametrize(("path", "encoding"), [("/", "base64"), ("/activity", "hex")])
-def test_activity_accepts_verified_proxy_and_displays_internal_calendar(worker, monkeypatch, path, encoding):
-    headers, payload = _proxy_headers(encoding=encoding)
+@pytest.mark.parametrize(("path", "encoding", "padding"), [
+    ("/", "base64", True),
+    ("/activity", "hex", True),
+    ("/", "base64", False),
+    ("/activity", "base64url", True),
+    ("/activity", "base64url", False),
+])
+def test_activity_accepts_verified_proxy_and_displays_internal_calendar(worker, monkeypatch, path, encoding, padding):
+    headers, payload = _proxy_headers(encoding=encoding, padding=padding)
 
     async def verify(key, signature, message):
         return (key, signature, message) == (bytes.fromhex(_PUBLIC_KEY), _SIGNATURE, payload)
@@ -93,11 +108,16 @@ def test_activity_initial_month_uses_command_channel(worker, monkeypatch):
     assert months == [(2027, 4)]
 
 
-@pytest.mark.parametrize("reason", ("missing", "expired", "future", "timestamp", "payload", "signature", "other_key"))
+@pytest.mark.parametrize("reason", (
+    "missing", "missing_timestamp", "expired", "future", "timestamp", "payload", "signature", "other_key",
+    "mixed_alphabet", "partial_padding",
+))
 def test_unverified_activity_never_reads_internal_calendar(worker, monkeypatch, reason):
     headers, _ = _proxy_headers()
     if reason == "missing":
         headers = {}
+    elif reason == "missing_timestamp":
+        del headers["X-Signature-Timestamp"]
     elif reason == "expired":
         headers, _ = _proxy_headers(created=_NOW - 60, expires=_NOW)
     elif reason == "future":
@@ -108,6 +128,10 @@ def test_unverified_activity_never_reads_internal_calendar(worker, monkeypatch, 
         headers["X-Discord-Proxy-Payload"] = "?"
     elif reason == "signature":
         headers["X-Signature-Ed25519"] = "ff"
+    elif reason == "mixed_alphabet":
+        headers["X-Signature-Ed25519"] = headers["X-Signature-Ed25519"].replace("/", "_", 1)
+    elif reason == "partial_padding":
+        headers["X-Signature-Ed25519"] = headers["X-Signature-Ed25519"][:-1]
 
     async def verify(*args):
         assert reason == "other_key"
@@ -121,6 +145,28 @@ def test_unverified_activity_never_reads_internal_calendar(worker, monkeypatch, 
     monkeypatch.setattr(activity, "load_activity_month", unexpected_read)
     response = asyncio.run(worker.fetch(Request(_ORIGIN + "/?channel_id=200", headers=headers)))
     assert response.status == 401
+    content = asyncio.run(response.text())
+    if reason.startswith("missing"):
+        assert "プロキシ認証ヘッダーが届きませんでした" in content
+    else:
+        assert "プロキシ署名を確認できませんでした" in content
+
+
+def test_unsigned_activity_launch_serves_only_the_startup_page(worker, monkeypatch):
+    async def unexpected_read(*args):
+        pytest.fail("起動ページで予定または初期表示月を読み込んだ")
+
+    monkeypatch.setattr(activity, "read_internal_month", unexpected_read)
+    monkeypatch.setattr(activity, "load_activity_month", unexpected_read)
+    context = "?frame_id=frame&instance_id=instance&channel_id=200"
+    initial = asyncio.run(worker.fetch(Request(_ORIGIN + "/" + context)))
+    data = asyncio.run(worker.fetch(Request(_ORIGIN + "/activity" + context)))
+
+    assert initial.status == 200
+    html = asyncio.run(initial.text())
+    assert 'data-activity-loading' in html and 'src="/activity.js"' in html
+    assert 'data-day-panel' not in html
+    assert data.status == 401
 
 
 def test_activity_routes_require_configuration_and_get(worker, monkeypatch):

@@ -218,29 +218,14 @@ _SCRIPT = """
 
 _ACTIVITY_SCRIPT = """
   const parameters = new URLSearchParams(window.location.search);
-  const frameId = parameters.get("frame_id");
-  if (frameId && window.parent !== window) {
-    const source = window.parent.opener || window.parent;
-    const discordOrigin = /^https:\\/\\/(?:[a-z]+\\.)?discord(?:app)?\\.com$|^https:\\/\\/staging\\.discord\\.co$/;
-    const referrer = document.referrer ? new URL(document.referrer).origin : "";
-    source.postMessage([0, {
-      v: 1,
-      encoding: "json",
-      client_id: document.body.dataset.activityApplicationId,
-      frame_id: frameId,
-    }], discordOrigin.test(referrer) ? referrer : "*");
-  }
-
+  const opening = page.querySelector("[data-activity-loading]");
   let pending;
-  page.addEventListener("click", async (event) => {
-    const button = event.target.closest("button[data-calendar-url]");
-    if (!button) {
-      return;
-    }
+
+  async function loadActivityCalendar(url) {
+    const loading = opening?.isConnected;
     pending?.abort();
     const request = new AbortController();
     pending = request;
-    const url = new URL(button.dataset.calendarUrl, window.location.origin);
     page.setAttribute("aria-busy", "true");
     const previousError = page.querySelector("[data-load-error]");
     previousError?.remove();
@@ -251,10 +236,7 @@ _ACTIVITY_SCRIPT = """
       if (request.signal.aborted) {
         return;
       }
-      if (!response.ok && response.status !== 503) {
-        throw new Error("activity_calendar_unavailable");
-      }
-      if (!next) {
+      if ((!response.ok && ![400, 401, 503].includes(response.status)) || !next?.querySelector("h1")) {
         throw new Error("activity_calendar_invalid_response");
       }
       page.replaceChildren(...next.children);
@@ -263,10 +245,15 @@ _ACTIVITY_SCRIPT = """
       page.querySelector("#calendar-reload")?.focus();
     } catch (error) {
       if (!request.signal.aborted) {
+        if (loading) {
+          opening.remove();
+        }
         const notice = document.createElement("p");
         notice.dataset.loadError = "true";
         notice.setAttribute("role", "alert");
-        notice.textContent = "予定を取得できませんでした。「更新」で再試行できます。";
+        notice.textContent = loading
+          ? "カレンダーを取得できませんでした。Discord で Activity を開き直してください。"
+          : "予定を取得できませんでした。「更新」で再試行できます。";
         page.append(notice);
       }
     } finally {
@@ -274,7 +261,51 @@ _ACTIVITY_SCRIPT = """
         page.removeAttribute("aria-busy");
       }
     }
+  }
+
+  page.addEventListener("click", (event) => {
+    const button = event.target.closest("button[data-calendar-url]");
+    if (button) {
+      void loadActivityCalendar(new URL(button.dataset.calendarUrl, window.location.origin));
+    }
   });
+
+  const frameId = parameters.get("frame_id");
+  if (frameId && window.parent !== window) {
+    const source = window.parent.opener || window.parent;
+    const discordOrigin = /^https:\\/\\/(?:[a-z]+\\.)?discord(?:app)?\\.com$|^https:\\/\\/staging\\.discord\\.co$/;
+    const referrer = document.referrer ? new URL(document.referrer).origin : "";
+    if (opening) {
+      const onReady = (event) => {
+        const allowedOrigin = discordOrigin.test(event.origin) || event.origin === window.location.origin || event.origin === "null";
+        if (event.source !== source || !allowedOrigin ||
+            !Array.isArray(event.data) || event.data[0] !== 1 || event.data[1]?.evt !== "READY") {
+          return;
+        }
+        window.removeEventListener("message", onReady);
+        window.clearTimeout(readyTimeout);
+        const url = new URL("/activity", window.location.origin);
+        for (const key of ["channel_id", "year", "month", "day"]) {
+          for (const value of parameters.getAll(key)) {
+            url.searchParams.append(key, value);
+          }
+        }
+        void loadActivityCalendar(url);
+      };
+      const readyTimeout = window.setTimeout(() => {
+        window.removeEventListener("message", onReady);
+        opening.setAttribute("role", "alert");
+        opening.textContent = "Discord と接続できませんでした。Activity を開き直してください。";
+      }, 8000);
+      window.addEventListener("message", onReady);
+    }
+    source.postMessage([0, {
+      v: 1,
+      encoding: "json",
+      client_id: document.body.dataset.activityApplicationId,
+      frame_id: frameId,
+    }], discordOrigin.test(referrer) ? referrer : "*");
+  }
 """
 
 
@@ -425,3 +456,12 @@ def render_calendar_page(
 def render_calendar_notice(title: str, message: str) -> str:
     header = f'<header class="toolbar"><h1>{escape(title)}</h1></header>'
     return _document(title, header + f'<section class="surface notice"><p>{escape(message)}</p></section>')
+
+
+def render_calendar_activity_bootstrap(application_id: str) -> str:
+    return _document(
+        "カレンダー",
+        '<header class="toolbar"><h1>カレンダー</h1></header>'
+        '<p class="surface notice" data-activity-loading role="status">カレンダーを読み込んでいます。</p>',
+        activity_application_id=application_id,
+    )
