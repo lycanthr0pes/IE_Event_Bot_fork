@@ -1652,7 +1652,10 @@ async function runCommand(command, runId) {
       return;
     }
     if (command === "deploy-and-register-calendar") {
-      await runDeployAndRegisterCalendar(callTool, runId);
+      const result = await runDeployAndRegisterCalendar(callTool, runId);
+      if (result.endpoint_repaired === true) {
+        console.log("calendar_discord_interactions_endpoint_repaired");
+      }
       return;
     }
     if (command === "deploy-and-watch-shared-smoke") {

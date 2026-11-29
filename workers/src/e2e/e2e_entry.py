@@ -454,7 +454,7 @@ class Default(ApplicationDefault):
                 return _json_response({"ok": False, "error": "invalid_run_id"}, status=400)
             if not _matches_worker_version(self.env, request, run_id):
                 return _json_response({"ok": False, "error": "worker_version_mismatch"}, status=409)
-            result, status = await register_calendar(self.env, run_id)
+            result, status = await register_calendar(self.env, run_id, request.url)
             return _json_response(result, status=status)
         if path.startswith("/admin/e2e/schedule-features/"):
             from e2e.e2e_schedule_features import PHASES, run_schedule_features

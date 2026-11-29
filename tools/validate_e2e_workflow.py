@@ -175,7 +175,7 @@ def _check_workflow(text: str) -> list[str]:
     _expect(errors, "always()" in text, "always_cleanup_missing")
     _expect(
         errors,
-        text.count("retention-days: 14") == 6,
+        text.count("retention-days: 14") == 7,
         "artifact_retention_changed",
     )
     _expect(
@@ -265,17 +265,36 @@ def _check_workflow(text: str) -> list[str]:
         _expect(errors, event_mode not in block, f"event_diagnostic_in_write_step:{name}")
     for name in (*FORBIDDEN_RUNTIME_SECRETS, "INTERNAL_API_TOKEN", "E2E_WORKER_URL", "E2E_WORKER_URL_SHA256"):
         _expect(errors, name not in event_block, f"event_diagnostic_sensitive_env:{name}")
+    calendar_mode = "read-only-calendar-interaction-diagnostics"
+    calendar_block = _step_block(text, "Read-only calendar interaction diagnostics")
+    calendar_artifact = _step_block(text, "Upload redacted calendar interaction diagnostics")
+    calendar_guard = f"inputs.mode == '{calendar_mode}' || inputs.mode == 'deploy-and-register-calendar'"
+    calendar_continue = "continue-on-error: ${{ inputs.mode == 'deploy-and-register-calendar' }}"
+    _expect(errors, calendar_guard in calendar_block and calendar_continue in calendar_block
+            and "run: node tools/diagnose_e2e_calendar_interactions.mjs" in calendar_block,
+            "calendar_diagnostic_mode_guard_missing")
+    _expect(errors, f"inputs.mode != '{calendar_mode}'" in _step_block(text, "Create run ID"),
+            "calendar_diagnostic_run_id_not_skipped")
+    _expect(errors, f"always() && ({calendar_guard})" in calendar_artifact
+            and calendar_continue in calendar_artifact
+            and "path: test-results/e2e-calendar-interaction-diagnostics/report.json" in calendar_artifact,
+            "calendar_diagnostic_artifact_scope_changed")
+    for name, block in (("deploy", deploy_block), ("cleanup", cleanup_block)):
+        _expect(errors, calendar_mode not in block, f"calendar_diagnostic_in_write_step:{name}")
+    for name in (*FORBIDDEN_RUNTIME_SECRETS, "INTERNAL_API_TOKEN", "E2E_WORKER_URL", "E2E_WORKER_URL_SHA256"):
+        _expect(errors, name not in calendar_block, f"calendar_diagnostic_sensitive_env:{name}")
     _expect(errors, bool(deploy_block), "deploy_step_missing")
     _expect(errors, bool(cleanup_block), "cleanup_step_missing")
     _expect(errors, bool(evidence_block), "evidence_step_missing")
     for name in ("CLOUDFLARE_ACCOUNT_ID", "CLOUDFLARE_API_TOKEN"):
         assignments = re.findall(rf"^\s+{re.escape(name)}:", text, re.MULTILINE)
-        _expect(errors, len(assignments) == 7, f"cloudflare_secret_scope_changed:{name}")
+        _expect(errors, len(assignments) == 8, f"cloudflare_secret_scope_changed:{name}")
         _expect(errors, name in recovery_logs, f"cloudflare_secret_not_in_recovery_logs:{name}")
         _expect(errors, name in cron_deploy and name in cron_cleanup, f"cron_secret_missing:{name}")
         _expect(errors, name in deploy_block, f"cloudflare_secret_not_in_deploy:{name}")
         _expect(errors, name in diagnostic_block, f"cloudflare_secret_not_in_diagnostic:{name}")
         _expect(errors, name in event_block, f"cloudflare_secret_not_in_event_diagnostic:{name}")
+        _expect(errors, name in calendar_block, f"cloudflare_secret_not_in_calendar_diagnostic:{name}")
         _expect(errors, name not in cleanup_block, f"cloudflare_secret_in_cleanup:{name}")
         _expect(errors, name not in evidence_block, f"cloudflare_secret_in_evidence:{name}")
     _expect(

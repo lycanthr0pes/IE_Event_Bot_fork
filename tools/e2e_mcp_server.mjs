@@ -37,7 +37,15 @@ const CALENDAR_REGISTER_ERRORS = new Set([
   "calendar_registration_guild_id_invalid",
   "calendar_registration_token_invalid",
   "calendar_registration_public_key_invalid",
+  "calendar_registration_worker_origin_invalid",
   "calendar_registration_notion_database_unavailable",
+  "calendar_registration_discord_metadata_failed",
+  "calendar_registration_discord_application_mismatch",
+  "calendar_registration_discord_public_key_mismatch",
+  "calendar_registration_discord_activity_disabled",
+  "calendar_registration_discord_endpoint_origin_mismatch",
+  "calendar_registration_discord_endpoint_invalid",
+  "calendar_registration_discord_endpoint_repair_failed",
   "calendar_registration_discord_rejected",
   "calendar_registration_discord_timeout",
   "calendar_registration_discord_failed",
@@ -1388,7 +1396,7 @@ export async function registerE2eCalendar(runId, versionSha256, options = {}) {
       const response = await workerRequest(config, CALENDAR_REGISTER_ROUTE, "POST", runId, fetchImpl, versionSha256);
       const { payload, status } = response;
       if (status === 200 && payload.ok === true && payload.run_id === runId && payload.command === "calendar") {
-        return { ok: true, status, error: null };
+        return { ok: true, status, error: null, ...(payload.endpoint_repaired === true ? { endpoint_repaired: true } : {}) };
       }
       if (payload.error === "calendar_registration_discord_rejected" &&
           Number.isInteger(payload.discord_status) && payload.discord_status >= 300 && payload.discord_status <= 599) {

@@ -15,6 +15,7 @@ on:
           - read-only-real-cron-diagnostics
           - read-only-google-lock-diagnostics
           - read-only-event-notification-diagnostics
+          - read-only-calendar-interaction-diagnostics
           - deploy-and-crud-smoke
           - deploy-and-discord-google-smoke
           - deploy-and-discord-notion-smoke
@@ -222,7 +223,7 @@ jobs:
       - name: Install Node.js dependencies
         run: npm ci
       - name: Create run ID
-        if: ${{ inputs.mode != 'read-only-google-lock-diagnostics' && inputs.mode != 'read-only-event-notification-diagnostics' }}
+        if: ${{ inputs.mode != 'read-only-google-lock-diagnostics' && inputs.mode != 'read-only-event-notification-diagnostics' && inputs.mode != 'read-only-calendar-interaction-diagnostics' }}
         id: run_id
         env:
           E2E_MODE: ${{ inputs.mode }}
@@ -259,6 +260,22 @@ jobs:
         with:
           name: event-notification-evidence-${{ github.run_id }}-${{ github.run_attempt }}
           path: test-results/event-notification-diagnostics/report.json
+          if-no-files-found: error
+          retention-days: 14
+      - name: Read-only calendar interaction diagnostics
+        if: ${{ inputs.mode == 'read-only-calendar-interaction-diagnostics' || inputs.mode == 'deploy-and-register-calendar' }}
+        continue-on-error: ${{ inputs.mode == 'deploy-and-register-calendar' }}
+        env:
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: node tools/diagnose_e2e_calendar_interactions.mjs
+      - name: Upload redacted calendar interaction diagnostics
+        if: ${{ always() && (inputs.mode == 'read-only-calendar-interaction-diagnostics' || inputs.mode == 'deploy-and-register-calendar') }}
+        continue-on-error: ${{ inputs.mode == 'deploy-and-register-calendar' }}
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          name: calendar-interaction-evidence-${{ github.run_id }}-${{ github.run_attempt }}
+          path: test-results/e2e-calendar-interaction-diagnostics/report.json
           if-no-files-found: error
           retention-days: 14
       - name: Read-only preflight
