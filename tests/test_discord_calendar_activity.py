@@ -169,6 +169,48 @@ def test_unsigned_activity_launch_serves_only_the_startup_page(worker, monkeypat
     assert data.status == 401
 
 
+def test_unsigned_e2e_activity_reads_the_month_for_the_verified_channel(worker, monkeypatch):
+    worker.env.E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED = "true"
+    worker.env.NOTION_DISCORD_CALENDAR_ID = "c" * 32
+
+    async def verify_instance(env, instance_id):
+        assert env is worker.env and instance_id == "verified-instance"
+        return "201"
+
+    async def load_month(env, channel_id):
+        assert env is worker.env and channel_id == "201"
+        return 2027, 4
+
+    async def read_month(env, year, month):
+        assert (env, year, month) == (worker.env, 2027, 4)
+        return {}
+
+    monkeypatch.setattr(activity, "verified_e2e_activity_channel", verify_instance)
+    monkeypatch.setattr(activity, "load_activity_month", load_month)
+    monkeypatch.setattr(activity, "read_internal_month", read_month)
+
+    response = asyncio.run(worker.fetch(Request(_ORIGIN + "/activity?instance_id=verified-instance&channel_id=200")))
+
+    assert response.status == 200
+    assert "<h1>2027年4月</h1>" in asyncio.run(response.text())
+
+
+def test_invalid_proxy_signature_does_not_use_the_e2e_instance_check(worker, monkeypatch):
+    worker.env.E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED = "true"
+    worker.env.NOTION_DISCORD_CALENDAR_ID = "c" * 32
+    headers, _ = _proxy_headers()
+    headers["X-Signature-Ed25519"] = "ff"
+
+    async def unexpected_read(*args):
+        pytest.fail("署名が無効なリクエストで Activity または予定を照会した")
+
+    monkeypatch.setattr(activity, "verified_e2e_activity_channel", unexpected_read)
+    monkeypatch.setattr(activity, "read_internal_month", unexpected_read)
+    response = asyncio.run(worker.fetch(Request(_ORIGIN + "/activity?instance_id=verified-instance", headers=headers)))
+
+    assert response.status == 401
+
+
 def test_activity_routes_require_configuration_and_get(worker, monkeypatch):
     assert asyncio.run(worker.fetch(Request(_ORIGIN + "/activity", method="POST"))).status == 405
     assert asyncio.run(worker.fetch(Request(_ORIGIN + "/activity.js"))).headers["Content-Type"].startswith("text/javascript")

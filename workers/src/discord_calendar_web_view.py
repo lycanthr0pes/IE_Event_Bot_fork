@@ -223,6 +223,10 @@ _ACTIVITY_SCRIPT = """
 
   async function loadActivityCalendar(url) {
     const loading = opening?.isConnected;
+    const instanceId = parameters.get("instance_id");
+    if (instanceId) {
+      url.searchParams.set("instance_id", instanceId);
+    }
     pending?.abort();
     const request = new AbortController();
     pending = request;

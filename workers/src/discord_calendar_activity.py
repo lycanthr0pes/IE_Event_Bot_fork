@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlencode, urlsplit
 from workers import Response
 
 from discord_calendar_data import CALENDAR_TIMEZONE, CalendarReadError
+from discord_calendar_instance import e2e_calendar_instance_auth_enabled, verified_e2e_activity_channel
 from discord_calendar_launch import load_activity_month
 from discord_calendar_web import _CALENDAR_TIMEOUT, _date_selection, _response
 from discord_calendar_web_view import (
@@ -101,6 +102,15 @@ def _has_activity_launch_context(query: str) -> bool:
     return len(frame) == len(instance) == 1 and 1 <= len(frame[0]) <= 256 and 1 <= len(instance[0]) <= 256
 
 
+async def _verify_activity_instance(env, query: str) -> str | None:
+    try:
+        parameters = parse_qs(query, keep_blank_values=True, max_num_fields=32)
+    except ValueError:
+        return None
+    instances = parameters.get("instance_id", [])
+    return await verified_e2e_activity_channel(env, instances[0]) if len(instances) == 1 else None
+
+
 def _activity_notice(status: int, title: str, message: str) -> Response:
     return _response(render_calendar_notice(title, message), status, activity=True)
 
@@ -126,20 +136,23 @@ async def serve_calendar_activity(env, request, *, path: str, method: str) -> Re
     query = urlsplit(request.url).query
     auth_error = await _proxy_auth_error(request, _activity_public_key(env), now)
     if auth_error and path == "/" and _has_activity_launch_context(query):
-        # 起動 HTML で Discord の接続を確立し、署名付きの /activity で予定を取得する。
+        # 起動 HTML で Discord の接続を確立し、/activity で予定取得の認証を行う。
         return _response(render_calendar_activity_bootstrap(_activity_application_id(env)), activity=True)
+    verified_channel = None
     if auth_error == "missing_headers":
-        return _activity_notice(
-            401, "カレンダーを表示できません",
-            "Discord のプロキシ認証ヘッダーが届きませんでした。Activity の Proxy Authentication を確認してください。",
-        )
+        message = "Discord のプロキシ認証ヘッダーが届きませんでした。Activity の Proxy Authentication を確認してください。"
+        if path == "/activity" and e2e_calendar_instance_auth_enabled(env):
+            verified_channel = await _verify_activity_instance(env, query)
+            message = "起動中の Activity を確認できませんでした。E2E サーバーで /calendar を実行し直してください。"
+        if verified_channel is None:
+            return _activity_notice(401, "カレンダーを表示できません", message)
     if auth_error == "invalid_signature":
         return _activity_notice(401, "カレンダーを表示できません", "Discord のプロキシ署名を確認できませんでした。カレンダーを開き直してください。")
 
     today = datetime.fromtimestamp(now, CALENDAR_TIMEZONE).date()
     try:
         params = parse_qs(query, keep_blank_values=True, max_num_fields=32)
-        channels = params.get("channel_id", [])
+        channels = [verified_channel] if verified_channel is not None else params.get("channel_id", [])
         if len(channels) == 1 and params.keys().isdisjoint(("year", "month", "day")):
             launch_month = await load_activity_month(env, channels[0])
             if launch_month is not None:

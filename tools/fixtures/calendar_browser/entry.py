@@ -6,6 +6,7 @@ from urllib.parse import urlsplit
 from workers import Response
 
 import discord_calendar_interactions
+import discord_calendar_instance
 import notion_calendar_data
 from entry import Default as Application
 from sync_lock_do import SyncCoordinator
@@ -31,6 +32,21 @@ async def _discord_fetch(url: str, *, method: str, body: str = "", **options) ->
         _messages[interaction] = json.loads(body)
         return _json({})
     raise AssertionError("テスト対象外の Discord API")
+
+
+async def _discord_activity_instance_fetch(url: str, *, method: str, headers: dict[str, str], **options) -> Response:
+    prefix = "https://discord.com/api/v10/applications/800/activity-instances/"
+    if method != "GET" or not url.startswith(prefix) or headers.get("Authorization") != "Bot calendar-browser-test-discord":
+        raise AssertionError("予期しない Discord Activity 照会")
+    instance_id = url.removeprefix(prefix)
+    if instance_id != "i-300-gc-100-200":
+        return _json({}, status=404)
+    return _json({
+        "application_id": "800",
+        "instance_id": instance_id,
+        "launch_id": "300",
+        "location": {"id": "gc-100-200", "kind": "gc", "guild_id": "100", "channel_id": "200"},
+    })
 
 
 def _text_property(kind: str, value: str) -> dict:
@@ -91,6 +107,7 @@ async def _notion_fetch(url: str, *, method: str, headers: dict[str, str], body:
 
 
 discord_calendar_interactions.fetch = _discord_fetch
+discord_calendar_instance.fetch = _discord_activity_instance_fetch
 notion_calendar_data.fetch = _notion_fetch
 
 

@@ -68,6 +68,8 @@ node --test tools/run_calendar_browser_e2e.mjs
 
 実環境の Activity は、E2E 用 Discord アプリの Activity 設定と URL Mapping を適用後、E2E サーバー内で起動する。`wrangler.e2e.jsonc` の `NOTION_DISCORD_CALENDAR_ID` が `/calendar` と Activity の手動テスト用 DB を指定する。`deploy-and-register-calendar` は E2E Worker の Notion インテグレーションでその DB を読み取ってから Discord の登録を行う。[Discord Activity の設定](../README.md#44-discord-activity-のカレンダー)
 
+`E2E_CALENDAR_ACTIVITY_INSTANCE_AUTH_ENABLED` が有効な E2E では署名ヘッダーのない場合も試験する。Discord API で E2E アプリとサーバーの起動中インスタンスを確認してから、手動テスト用 DB の予定を取得する。
+
 ## 2026-11-09の同期・CI回帰
 
 認証欠落、Notion検索失敗、往復同期の由来、PR branchのシェル展開、Calendar変更時のwatch、DOの期限切れdedupeを回帰対象へ追加した。再現テスト、all-sync step 6の通常upsertでのtoken欠落・実Notion400と残件2件の復旧、最終3実行とCPU中断後の回収履歴は[今回の検証記録](e2e/E2E-SYNC-REGRESSIONS-20261109.md)を参照する。6件は対象の有限ケースとして完了した。
