@@ -124,10 +124,14 @@ async def serve_calendar_activity(env, request, *, path: str, method: str) -> Re
         return _activity_asset(path)
     now = int(time.time())
     query = urlsplit(request.url).query
+    proxy_diagnostic = str(getattr(env, "E2E_CALENDAR_PROXY_REFERRER_DIAGNOSTIC_ENABLED", "")).strip().lower() == "true"
     auth_error = await _proxy_auth_error(request, _activity_public_key(env), now)
-    if auth_error and path == "/" and _has_activity_launch_context(query):
+    if (auth_error or proxy_diagnostic) and path == "/" and _has_activity_launch_context(query):
         # 起動 HTML で Discord の接続を確立し、署名付きの /activity で予定を取得する。
-        return _response(render_calendar_activity_bootstrap(_activity_application_id(env)), activity=True)
+        return _response(render_calendar_activity_bootstrap(
+            _activity_application_id(env),
+            proxy_diagnostic=(auth_error or "verified") if proxy_diagnostic else None,
+        ), activity=True)
     if auth_error == "missing_headers":
         return _activity_notice(
             401, "カレンダーを表示できません",

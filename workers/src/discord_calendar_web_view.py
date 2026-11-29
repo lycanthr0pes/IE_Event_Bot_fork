@@ -219,7 +219,51 @@ _SCRIPT = """
 _ACTIVITY_SCRIPT = """
   const parameters = new URLSearchParams(window.location.search);
   const opening = page.querySelector("[data-activity-loading]");
+  const proxyDiagnostic = page.querySelector("[data-activity-proxy-diagnostic]");
   let pending;
+
+  async function compareActivityReferrer() {
+    if (!proxyDiagnostic) {
+      return;
+    }
+    page.after(proxyDiagnostic);
+    const launch = new URL(window.location.href);
+    const expected = `https://${document.body.dataset.activityApplicationId}.discordsays.com`;
+    const ticket = launch.searchParams.has("discord_proxy_ticket") ? "あり" : "なし";
+    const initial = {
+      verified: "署名確認済み", missing_headers: "ヘッダー欠落", invalid_signature: "検証失敗",
+    }[proxyDiagnostic.dataset.activityProxyDiagnostic];
+    if (launch.origin !== expected) {
+      proxyDiagnostic.textContent = `Discord プロキシ以外・起動チケット ${ticket}・起動通信 ${initial}`;
+      return;
+    }
+    const url = new URL("/activity?month=0", launch.origin);
+    async function probe(referrerPolicy) {
+      try {
+        // 不正な月を指定し、署名検証に成功した場合も予定は読まない。
+        const response = await fetch(url, {
+          mode: "same-origin", redirect: "error", cache: "no-store", credentials: "same-origin",
+          referrerPolicy, referrer: launch.href, signal: AbortSignal.timeout(5000),
+        });
+        const message = await response.text();
+        if (response.status === 401 && message.includes("プロキシ認証ヘッダーが届きませんでした")) {
+          return "401（ヘッダー欠落）";
+        }
+        if (response.status === 401 && message.includes("プロキシ署名を確認できませんでした")) {
+          return "401（検証失敗）";
+        }
+        if (response.status === 400 && message.includes("日付が正しくありません")) {
+          return "400（署名確認済み）";
+        }
+        return `${response.status}（想定外の応答）`;
+      } catch {
+        return "通信エラー";
+      }
+    }
+    const withoutReferrer = await probe("no-referrer");
+    const withReferrer = await probe("same-origin");
+    proxyDiagnostic.textContent = `Discord プロキシ・起動チケット ${ticket}・起動通信 ${initial}・参照元なし ${withoutReferrer}・同一オリジン参照元 ${withReferrer}`;
+  }
 
   async function loadActivityCalendar(url) {
     const loading = opening?.isConnected;
@@ -290,6 +334,7 @@ _ACTIVITY_SCRIPT = """
             url.searchParams.append(key, value);
           }
         }
+        void compareActivityReferrer();
         void loadActivityCalendar(url);
       };
       const readyTimeout = window.setTimeout(() => {
@@ -458,10 +503,15 @@ def render_calendar_notice(title: str, message: str) -> str:
     return _document(title, header + f'<section class="surface notice"><p>{escape(message)}</p></section>')
 
 
-def render_calendar_activity_bootstrap(application_id: str) -> str:
+def render_calendar_activity_bootstrap(application_id: str, *, proxy_diagnostic: str | None = None) -> str:
+    diagnostic = (
+        f'<p class="page" data-activity-proxy-diagnostic="{escape(proxy_diagnostic)}" role="status">'
+        'Discord プロキシの署名を診断しています。</p>'
+        if proxy_diagnostic else ""
+    )
     return _document(
         "カレンダー",
         '<header class="toolbar"><h1>カレンダー</h1></header>'
-        '<p class="surface notice" data-activity-loading role="status">カレンダーを読み込んでいます。</p>',
+        '<p class="surface notice" data-activity-loading role="status">カレンダーを読み込んでいます。</p>' + diagnostic,
         activity_application_id=application_id,
     )
