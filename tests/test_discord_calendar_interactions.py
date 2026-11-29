@@ -212,6 +212,7 @@ def test_calendar_reads_internal_notion_and_updates_same_private_message(worker,
     async def discord_fetch(url, **options):
         assert url == "https://discord.com/api/v10/webhooks/800/test-interaction/messages/@original"
         assert options["method"] == "PATCH" and "Authorization" not in options["headers"]
+        assert options["redirect"] == "manual"
         edits.append(json.loads(options["body"]))
         return Response("{}")
 

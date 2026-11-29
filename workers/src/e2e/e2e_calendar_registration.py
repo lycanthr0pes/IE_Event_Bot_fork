@@ -45,7 +45,7 @@ _CALENDAR_COMMAND = {
 
 async def _post_calendar_command(url: str, headers: dict[str, str]) -> tuple[int, object]:
     response = await fetch(
-        url, method="POST", headers=headers, body=json.dumps(_CALENDAR_COMMAND), redirect="error",
+        url, method="POST", headers=headers, body=json.dumps(_CALENDAR_COMMAND), redirect="manual",
     )
     # エラー応答本文は登録結果に含めない。
     command = await response.json() if response.status in (200, 201) else None

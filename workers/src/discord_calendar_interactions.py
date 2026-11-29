@@ -157,7 +157,7 @@ async def _edit_response(application_id: str, token: str, data: dict) -> None:
     body = json.dumps(data, ensure_ascii=False)
     headers = {"Content-Type": "application/json", "User-Agent": "DiscordBot (https://github.com/lycanthr0pes/IE_Event_Bot_fork, 1.0)"}
     for attempt in range(2):
-        response = await fetch(url, method="PATCH", body=body, redirect="error", headers=headers)
+        response = await fetch(url, method="PATCH", body=body, redirect="manual", headers=headers)
         status = int(response.status)
         await response.text()
         if 200 <= status < 300:

@@ -68,7 +68,7 @@ def test_registers_calendar_for_the_configured_guild(worker, monkeypatch, discor
     [(url, options)] = requests
     assert url == f"https://discord.com/api/v10/applications/{APPLICATION_ID}/guilds/{GUILD_ID}/commands"
     assert options["method"] == "POST"
-    assert options["redirect"] == "error"
+    assert options["redirect"] == "manual"
     assert options["headers"]["Authorization"] == "Bot test-bot-token"
     command = json.loads(options["body"])
     assert command["name"] == "calendar"
@@ -107,9 +107,10 @@ def test_application_worker_does_not_accept_registration(worker):
     assert response.status == 404
 
 
-def test_discord_rejection_only_returns_status(worker, monkeypatch):
+@pytest.mark.parametrize("discord_status", [302, 403])
+def test_discord_rejection_only_returns_status(worker, monkeypatch, discord_status):
     async def discord(*args, **kwargs):
-        return Response("test-bot-token", status=403)
+        return Response("test-bot-token", status=discord_status)
 
     monkeypatch.setattr(e2e_calendar_registration, "fetch", discord)
 
@@ -117,7 +118,7 @@ def test_discord_rejection_only_returns_status(worker, monkeypatch):
 
     assert response.status == 502
     assert asyncio.run(response.json()) == {
-        "ok": False, "error": "calendar_registration_discord_rejected", "discord_status": 403,
+        "ok": False, "error": "calendar_registration_discord_rejected", "discord_status": discord_status,
     }
 
 
