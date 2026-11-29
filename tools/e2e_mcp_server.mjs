@@ -37,6 +37,7 @@ const CALENDAR_REGISTER_ERRORS = new Set([
   "calendar_registration_guild_id_invalid",
   "calendar_registration_token_invalid",
   "calendar_registration_public_key_invalid",
+  "calendar_registration_notion_database_unavailable",
   "calendar_registration_discord_rejected",
   "calendar_registration_discord_timeout",
   "calendar_registration_discord_failed",

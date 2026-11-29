@@ -109,7 +109,7 @@ Discord と Notion に反映され、変更通知の処理が終わると `反�
 
 `/calendar 年:2026 月:11` を実行すると、Activity が有効な環境では指定月を Discord 内で直接開きます。Activity が無効な環境では、実行した本人に月間カレンダーと日付メニューを表示します。指定範囲は年が1900〜9998、月が1〜12です。年・月を省略した場合は現在年・現在月を使います。前月・今月・翌月への切り替えと更新ができ、予定がある日を選ぶと件名、日時、場所、紐付いている Discord イベントへのリンクを確認できます。「予定なし」と取得エラーは別々に表示します。
 
-表示元は Notion の内部イベント DB（`NOTION_EVENT_INTERNAL_ID`）です。対象サーバーでコマンドを実行できるチャンネルなら、定例会を含む登録済みの予定を確認できます。同期元での日程変更は、内部 DB の「日時」に反映された時点で表示に反映されます。
+通常の表示元は Notion の内部イベント DB（`NOTION_EVENT_INTERNAL_ID`）です。E2E では `NOTION_DISCORD_CALENDAR_ID` に指定した手動テスト用 DB を `/calendar` と Activity で共通して読み取ります。定例会を含む予定は、参照先の「日時」に反映された時点で表示に反映されます。
 
 1. 対象サーバーに Bot をインストールします。アプリのインストールには `applications.commands` スコープが必要で、`bot` スコープに含まれます。[Discord のコマンド認可](https://docs.discord.com/developers/interactions/application-commands#authorizing-your-application)
 2. Discord Developer Portal の **General Information** で確認した **Public Key** を、対象 Worker のデプロイ設定で `DISCORD_APPLICATION_PUBLIC_KEY` に設定します。Worker は既存の `DISCORD_GUILD_ID` を対象サーバーに使います。公開キーが空の場合は受付が無効です。[Discord のアプリ設定](https://docs.discord.com/developers/quick-start/getting-started)
@@ -130,11 +130,11 @@ Discord と Notion に反映され、変更通知の処理が終わると `反�
 
 ### 4.4 Discord Activity のカレンダー
 
-`/calendar` を実行すると、Discord アプリ内でカレンダーが直接開きます。7列のカレンダー上で日付を押すと、Notion の内部イベント DB（`NOTION_EVENT_INTERNAL_ID`）の予定を同じ画面に表示します。起動時は、そのチャンネルで直近のコマンドが指定した年月を使います。Activity を起動できる利用者は、追加のログインなしで内部予定を確認できます。
+`/calendar` を実行すると、Discord アプリ内でカレンダーが直接開きます。7列のカレンダー上で日付を押すと、コマンドと同じ Notion DB の予定を表示します。起動時は、そのチャンネルで直近のコマンドが指定した年月を使います。Activity を起動できる利用者は、追加のログインなしで予定を確認できます。
 
 1. Discord Developer Portal で、`/calendar` と同じアプリの **Enable Activities** とプロキシ署名（**Proxy Authentication**）を有効にします。[起動と URL Mapping](https://docs.discord.com/developers/activities/building-an-activity#step-4-running-your-app-in-discord)・[プロキシ署名の仕様](https://docs.discord.com/developers/activities/development-guides/multiplayer-experience#validating-proxy-request-headers)
 2. **URL Mappings** でプレフィックス `/` のターゲットに Worker のホスト名を指定します。
-3. Worker に `DISCORD_APPLICATION_ID`、同じアプリの `DISCORD_APPLICATION_PUBLIC_KEY`、`DISCORD_CALENDAR_ACTIVITY_ENABLED=true` を設定します。予定の取得には既存の `NOTION_TOKEN` と `NOTION_EVENT_INTERNAL_ID` を使います。
+3. Worker に `DISCORD_APPLICATION_ID`、同じアプリの `DISCORD_APPLICATION_PUBLIC_KEY`、`DISCORD_CALENDAR_ACTIVITY_ENABLED=true` を設定します。予定の取得には既存の `NOTION_TOKEN` を使います。E2E の手動テスト用 DB にもこの Notion インテグレーションの読み取り権限が必要です。
 
 ## 5. Cron 実行
 

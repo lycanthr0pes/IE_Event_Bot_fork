@@ -24,9 +24,23 @@ def _notion_id(value: object) -> str:
     return ""
 
 
+def _discord_database_id(env) -> str:
+    configured = _env_text(env, "NOTION_DISCORD_CALENDAR_ID", "")
+    internal_id = _notion_id(_env_text(env, "NOTION_EVENT_INTERNAL_ID", ""))
+    if not configured:
+        return internal_id
+    database_id = _notion_id(configured)
+    if database_id in (internal_id, _notion_id(_env_text(env, "NOTION_EVENT_ID", ""))):
+        return ""
+    return database_id
+
+
 def _public_database_id(env) -> str:
     database_id = _notion_id(_env_text(env, "NOTION_EVENT_ID", ""))
-    if database_id == _notion_id(_env_text(env, "NOTION_EVENT_INTERNAL_ID", "")):
+    if database_id in (
+        _notion_id(_env_text(env, "NOTION_EVENT_INTERNAL_ID", "")),
+        _notion_id(_env_text(env, "NOTION_DISCORD_CALENDAR_ID", "")),
+    ):
         return ""
     return database_id
 
@@ -36,7 +50,7 @@ def public_calendar_configured(env) -> bool:
 
 
 def internal_calendar_configured(env) -> bool:
-    return bool(_notion_id(_env_text(env, "NOTION_EVENT_INTERNAL_ID", "")) and _env_text(env, "NOTION_TOKEN", ""))
+    return bool(_discord_database_id(env) and _env_text(env, "NOTION_TOKEN", ""))
 
 
 async def _database_pages(env, database_id: str) -> AsyncIterator[dict]:
@@ -159,5 +173,4 @@ async def read_public_month(env, year: int, month: int) -> dict[int, list[Calend
 
 
 async def read_internal_month(env, year: int, month: int) -> dict[int, list[CalendarEvent]]:
-    database_id = _notion_id(_env_text(env, "NOTION_EVENT_INTERNAL_ID", ""))
-    return await _read_notion_month(env, database_id, year, month, public=False)
+    return await _read_notion_month(env, _discord_database_id(env), year, month, public=False)

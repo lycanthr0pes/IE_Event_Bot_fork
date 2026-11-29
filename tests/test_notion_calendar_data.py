@@ -13,6 +13,7 @@ import notion_calendar_data as calendar
 
 _PUBLIC_DB = "cccccccccccccccccccccccccccccccc"
 _INTERNAL_DB = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+_DISCORD_DB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
 
 
 @pytest.fixture
@@ -116,6 +117,7 @@ def test_month_includes_overlap_and_respects_the_stored_all_day_end(monkeypatch,
     ("NOTION_EVENT_ID", ""),
     ("NOTION_EVENT_ID", "invalid-public-id"),
     ("NOTION_EVENT_INTERNAL_ID", "CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC"),
+    ("NOTION_DISCORD_CALENDAR_ID", "cccccccccccccccccccccccccccccccc"),
     ("NOTION_TOKEN", ""),
 ])
 def test_rejects_missing_or_conflicting_public_configuration(monkeypatch, env, key, value):
@@ -170,6 +172,35 @@ def test_internal_month_reads_regular_meetings_and_only_internal_pages(monkeypat
     assert result[18][0].end.isoformat() == "2028-02-19T00:00:00+09:00"
     assert result[19][0].discord_url is None
     assert [url for url, _ in requests] == [f"https://api.notion.com/v1/databases/{_INTERNAL_DB}/query"] * 2
+
+
+def test_internal_month_uses_the_configured_discord_calendar_database(monkeypatch, env):
+    env.NOTION_DISCORD_CALENDAR_ID = "BBBBBBBB-BBBB-BBBB-BBBB-BBBBBBBBBBBB"
+    requests = _mock_pages(monkeypatch, {
+        "results": [
+            _page(1, "表示テスト用定例会", "2028-02-18", database_id=_DISCORD_DB),
+            _page(2, "同期用データベースの予定", "2028-02-18", database_id=_INTERNAL_DB),
+        ],
+        "has_more": False,
+    })
+
+    assert calendar.internal_calendar_configured(env)
+    assert calendar.public_calendar_configured(env)
+    result = asyncio.run(calendar.read_internal_month(env, 2028, 2))
+
+    assert [event.title for event in result[18]] == ["表示テスト用定例会"]
+    assert [url for url, _ in requests] == [f"https://api.notion.com/v1/databases/{_DISCORD_DB}/query"]
+
+
+@pytest.mark.parametrize("database_id", ["invalid-discord-id", _INTERNAL_DB, _PUBLIC_DB])
+def test_invalid_discord_calendar_database_does_not_read_the_sync_database(monkeypatch, env, database_id):
+    env.NOTION_DISCORD_CALENDAR_ID = database_id
+    requests = _mock_pages(monkeypatch)
+
+    assert not calendar.internal_calendar_configured(env)
+    with pytest.raises(calendar.CalendarReadError, match="notion_calendar_config_missing"):
+        asyncio.run(calendar.read_internal_month(env, 2028, 2))
+    assert requests == []
 
 
 @pytest.mark.parametrize("internal_database_id", ["", "invalid"])

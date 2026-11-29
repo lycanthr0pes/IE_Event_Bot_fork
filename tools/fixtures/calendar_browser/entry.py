@@ -16,6 +16,7 @@ __all__ = ["Default", "SyncCoordinator"]
 
 _PUBLIC_DATABASE = "1" * 32
 _INTERNAL_DATABASE = "2" * 32
+_MANUAL_DATABASE = "3" * 32
 _messages: dict[str, dict] = {}
 
 
@@ -61,7 +62,7 @@ async def _notion_fetch(url: str, *, method: str, headers: dict[str, str], body:
         raise AssertionError("予期しない Notion クエリー")
     paths = {
         f"https://api.notion.com/v1/databases/{database}/query": database
-        for database in (_PUBLIC_DATABASE, _INTERNAL_DATABASE)
+        for database in (_PUBLIC_DATABASE, _INTERNAL_DATABASE, _MANUAL_DATABASE)
     }
     if url not in paths or method != "POST":
         raise AssertionError("テスト対象外の Notion API")
@@ -70,6 +71,14 @@ async def _notion_fetch(url: str, *, method: str, headers: dict[str, str], body:
         pages = [
             _notion_page(database, 1, "内部確認会", "2026-12-18T15:00:00+09:00", end="2026-12-18T16:30:00+09:00", location="内部会議室"),
             _notion_page(database, 2, "定例会", "2026-12-18"),
+        ]
+    elif database == _MANUAL_DATABASE:
+        pages = [
+            _notion_page(
+                database, 21, "手動確認会", "2026-12-18T17:00:00+09:00",
+                end="2026-12-18T18:00:00+09:00", location="手動テスト会場",
+            ),
+            _notion_page(database, 22, "手動定例会", "2026-12-18"),
         ]
     else:
         pages = [

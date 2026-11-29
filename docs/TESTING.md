@@ -66,7 +66,7 @@ node --test tools/run_calendar_browser_e2e.mjs
 
 実環境の専用画面は、E2E Worker に E2E 用の外部公開データベースと配信先を設定し、ブラウザーから開く。Discord からの導線も確認する場合は、E2E 用 Discord アプリにコマンドを登録する。[Discord のコマンド登録](../README.md#42-discord-のカレンダー表示)・[専用画面の設定](../README.md#43-カレンダーの専用画面)
 
-実環境の Activity は、E2E 用 Discord アプリの Activity 設定と URL Mapping を適用後、E2E サーバー内で起動する。[Discord Activity の設定](../README.md#44-discord-activity-のカレンダー)
+実環境の Activity は、E2E 用 Discord アプリの Activity 設定と URL Mapping を適用後、E2E サーバー内で起動する。`wrangler.e2e.jsonc` の `NOTION_DISCORD_CALENDAR_ID` が `/calendar` と Activity の手動テスト用 DB を指定する。`deploy-and-register-calendar` は E2E Worker の Notion インテグレーションでその DB を読み取ってから Discord の登録を行う。[Discord Activity の設定](../README.md#44-discord-activity-のカレンダー)
 
 ## 2026-11-09の同期・CI回帰
 

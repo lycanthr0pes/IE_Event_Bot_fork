@@ -8,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 from workers import Response
 
+from discord_calendar_data import CalendarReadError
 from entry import Default as ApplicationWorker
 from e2e import e2e_calendar_registration
 from e2e.e2e_entry import Default
@@ -134,3 +135,22 @@ def test_invalid_public_key_prevents_registration(worker, monkeypatch):
 
     assert response.status == 503
     assert asyncio.run(response.json())["error"] == "calendar_registration_public_key_invalid"
+
+
+def test_unreadable_manual_database_prevents_registration(worker, monkeypatch):
+    worker.env.NOTION_DISCORD_CALENDAR_ID = "a" * 32
+
+    async def read_calendar(env, year, month):
+        assert env is worker.env
+        raise CalendarReadError("notion_calendar_api_failed")
+
+    async def discord(*args, **kwargs):
+        pytest.fail("Notion の確認前に Discord API を呼び出した")
+
+    monkeypatch.setattr(e2e_calendar_registration, "read_internal_month", read_calendar)
+    monkeypatch.setattr(e2e_calendar_registration, "fetch", discord)
+
+    response = asyncio.run(worker.fetch(register_request()))
+
+    assert response.status == 502
+    assert asyncio.run(response.json())["error"] == "calendar_registration_notion_database_unavailable"

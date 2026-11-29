@@ -3,11 +3,13 @@
 import asyncio
 import json
 import re
+from datetime import datetime
 
 from workers import fetch
 
-from discord_calendar_data import MAX_CALENDAR_YEAR, MIN_CALENDAR_YEAR
+from discord_calendar_data import CALENDAR_TIMEZONE, MAX_CALENDAR_YEAR, MIN_CALENDAR_YEAR, CalendarReadError
 from e2e.e2e_discord_probe import _DISCORD_API_BASE, _USER_AGENT, _env_text
+from notion_calendar_data import read_internal_month
 
 
 _SNOWFLAKE = re.compile(r"[1-9][0-9]{0,19}")
@@ -65,6 +67,13 @@ async def register_calendar(env, run_id: str) -> tuple[dict, int]:
         return {"ok": False, "error": "calendar_registration_token_invalid"}, 503
     if not _PUBLIC_KEY.fullmatch(public_key):
         return {"ok": False, "error": "calendar_registration_public_key_invalid"}, 503
+
+    if _env_text(env, "NOTION_DISCORD_CALENDAR_ID"):
+        today = datetime.now(CALENDAR_TIMEZONE).date()
+        try:
+            await asyncio.wait_for(read_internal_month(env, today.year, today.month), timeout=_REQUEST_TIMEOUT_SECONDS)
+        except (CalendarReadError, asyncio.TimeoutError):
+            return {"ok": False, "error": "calendar_registration_notion_database_unavailable"}, 502
 
     url = f"{_DISCORD_API_BASE}/applications/{application_id}/guilds/{guild_id}/commands"
     headers = {
