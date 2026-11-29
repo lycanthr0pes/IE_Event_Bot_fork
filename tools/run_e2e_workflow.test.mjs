@@ -23,6 +23,7 @@ import {
   runDeployAndScheduleFeaturesSmoke,
   runScheduleFeaturesRecovery,
   runGoogleCalendarCheck,
+  runDeployAndRegisterCalendar,
   runDeployAndDiscordKvSmoke,
   runDeployAndDiscordBatchSmoke,
   runDeployAndDiscordBatchGoogleSmoke,
@@ -1643,6 +1644,31 @@ for (const classification of ["calendar_empty", "calendar_active", "calendar_del
     }
     assert.equal(calls.filter(c => c.name === "trigger_sync")[0].args.sync_phase, "inspect");
     assert.equal(calls.filter(c => c.name === "cleanup_run").length, 0);
+  });
+}
+
+for (const versionVerified of [true, false]) {
+  test(`カレンダー登録のworkflowは確認済みの版でだけ登録する: ${versionVerified}`, async () => {
+    const mode = "deploy-and-register-calendar";
+    const versionSha256 = "a".repeat(64);
+    const { calls, callTool } = stateWorkflowFixture({
+      deploy_e2e: async () => ({ ok: true, version_verified: versionVerified, version_sha256: versionSha256 }),
+    });
+    const registrations = [];
+    const registerImpl = async (runId, version) => {
+      registrations.push({ runId, version });
+      return { ok: true, status: 200 };
+    };
+    const registration = runDeployAndRegisterCalendar(callTool, RUN_ID, { registerImpl });
+    if (versionVerified) {
+      assert.deepEqual(await registration, { ok: true, status: 200 });
+      assert.deepEqual(registrations, [{ runId: RUN_ID, version: versionSha256 }]);
+    } else {
+      await assert.rejects(registration, /calendar_registration_version_unverified/);
+      assert.deepEqual(registrations, []);
+    }
+    assert.deepEqual(calls.map(({ name }) => name), ["deploy_e2e"]);
+    assert.deepEqual(parseArguments([mode, "--run-id", RUN_ID]), { command: mode, runId: RUN_ID });
   });
 }
 

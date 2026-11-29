@@ -30,6 +30,22 @@ const MODULE_PATH = fileURLToPath(import.meta.url);
 const REPO_ROOT = resolve(dirname(MODULE_PATH), "..");
 const AUDIT_ROOT = resolve(REPO_ROOT, "test-results");
 const AUDIT_DIR = resolve(AUDIT_ROOT, "e2e-mcp");
+const CALENDAR_REGISTER_ROUTE = "/admin/e2e/calendar/register";
+const CALENDAR_REGISTER_TOOL = "register_calendar";
+const CALENDAR_REGISTER_ERRORS = new Set([
+  "calendar_registration_application_id_invalid",
+  "calendar_registration_guild_id_invalid",
+  "calendar_registration_token_invalid",
+  "calendar_registration_public_key_invalid",
+  "calendar_registration_discord_rejected",
+  "calendar_registration_discord_timeout",
+  "calendar_registration_discord_failed",
+  "calendar_registration_response_invalid",
+  "e2e_mcp_configuration_invalid",
+  "worker_request_failed",
+  "worker_response_read_failed",
+  "worker_version_mismatch",
+]);
 const MAX_RESPONSE_BYTES = 65_536;
 const WORKER_TIMEOUT_MS = 60_000;
 // Workerの全件phase上限90秒に、制御ロック解放と応答時間を加える。
@@ -546,7 +562,7 @@ export async function readAuditEntries(runId) {
       if (
         entry &&
         entry.run_id === runId &&
-        TOOL_NAMES.includes(entry.tool) &&
+        (TOOL_NAMES.includes(entry.tool) || entry.tool === CALENDAR_REGISTER_TOOL) &&
         /^(?:start|finish)$/.test(String(entry.phase ?? "")) &&
         /^[a-z0-9_-]{1,64}$/.test(String(entry.target ?? ""))
       ) {
@@ -617,7 +633,7 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
     headers["X-E2E-Run-ID"] = runId;
   }
   const scheduleFeatures = route.startsWith(`${SCENARIO_ROUTES.schedule_features}/`);
-  if (method === "POST" && (scheduleFeatures || route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
+  if (method === "POST" && (scheduleFeatures || route === CALENDAR_REGISTER_ROUTE || route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
       !route.endsWith("/cleanup")) {
     headers["X-E2E-Version-Tag"] = runId;
     if (versionSha256) {
@@ -961,7 +977,7 @@ function preflightFailureCode(config, health, status, checks) {
 }
 
 
-export async function deployDedicatedWorker(config, versionTag, spawnImpl = spawn) {
+export async function deployDedicatedWorker(config, versionTag, spawnImpl = spawn, options = {}) {
   if (!config.cloudflareAccountId) {
     return { ok: false, status: null, error: "missing_cloudflare_account_id" };
   }
@@ -989,6 +1005,7 @@ export async function deployDedicatedWorker(config, versionTag, spawnImpl = spaw
         "deploy",
         "--config",
         "workers/wrangler.e2e.jsonc",
+        ...(options.keepVars ? ["--keep-vars"] : []),
         "--tag",
         versionTag,
       ],
@@ -1182,6 +1199,9 @@ export async function readRepositoryMetadata(spawnImpl = spawn) {
 
 
 function operationRoute(tool, target, syncPhase = "run") {
+  if (tool === CALENDAR_REGISTER_TOOL && target === "calendar") {
+    return CALENDAR_REGISTER_ROUTE;
+  }
   if (tool === "seed_fixture") {
     return SERVICE_ROUTES[target] ?? null;
   }
@@ -1353,12 +1373,46 @@ async function runAudited(auditImpl, entry, operation) {
 }
 
 
+export async function registerE2eCalendar(runId, versionSha256, options = {}) {
+  if (!RUN_ID_PATTERN.test(runId) || !/^[0-9a-f]{64}$/.test(versionSha256)) {
+    return { ok: false, status: 0, error: "calendar_registration_version_invalid" };
+  }
+  const config = loadE2eEnvironment(options.env);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const auditImpl = options.auditImpl ?? appendAuditEntry;
+  return await runAudited(
+    auditImpl,
+    { run_id: runId, tool: CALENDAR_REGISTER_TOOL, target: "calendar", version_sha256: versionSha256 },
+    async () => {
+      const response = await workerRequest(config, CALENDAR_REGISTER_ROUTE, "POST", runId, fetchImpl, versionSha256);
+      const { payload, status } = response;
+      if (status === 200 && payload.ok === true && payload.run_id === runId && payload.command === "calendar") {
+        return { ok: true, status, error: null };
+      }
+      if (payload.error === "calendar_registration_discord_rejected" &&
+          Number.isInteger(payload.discord_status) && payload.discord_status >= 300 && payload.discord_status <= 599) {
+        return { ok: false, status, error: `calendar_registration_discord_http_${payload.discord_status}` };
+      }
+      if (status === 200) {
+        return { ok: false, status, error: "calendar_registration_response_invalid" };
+      }
+      if (CALENDAR_REGISTER_ERRORS.has(response.error)) {
+        return { ok: false, status, error: response.error };
+      }
+      return { ok: false, status, error: `calendar_registration_worker_http_${status}` };
+    },
+  );
+}
+
+
 export function createE2eMcpServer(options = {}) {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
   const auditImpl = options.auditImpl ?? appendAuditEntry;
   const readAuditImpl = options.readAuditImpl ?? readAuditEntries;
-  const deployImpl = options.deployImpl ?? deployDedicatedWorker;
+  const deployImpl = options.deployImpl ?? ((config, runId) => deployDedicatedWorker(config, runId, spawn, {
+    keepVars: options.keepDeployVars,
+  }));
   const delayImpl = options.delayImpl ?? ((milliseconds) => new Promise(
     (resolveDelay) => setTimeout(resolveDelay, milliseconds),
   ));

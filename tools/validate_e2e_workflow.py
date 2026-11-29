@@ -193,8 +193,15 @@ def _check_workflow(text: str) -> list[str]:
             f"worker_origin_secret_scope_changed:{name}",
         )
 
-    deploy_block = _step_block(text, "Deploy and run selected write smoke")
+    deploy_block = _step_block(text, "Deploy and run selected operation")
     cleanup_block = _step_block(text, "Always cleanup resources created by this run")
+    _expect(
+        errors,
+        "          - deploy-and-register-calendar\n" in text
+        and "inputs.mode == 'deploy-and-register-calendar'" in deploy_block
+        and "deploy-and-register-calendar" not in cleanup_block,
+        "register_calendar_mode_contract_changed",
+    )
     _expect(errors, "inputs.mode == 'deploy-and-discord-state-smoke'" in cleanup_block, "cleanup_discord_state_mode_guard_missing")
     _expect(errors, "inputs.mode == 'deploy-and-discord-kv-smoke'" in cleanup_block, "cleanup_discord_kv_mode_guard_missing")
     _expect(errors, "inputs.mode == 'deploy-and-discord-batch-smoke'" in cleanup_block, "cleanup_discord_batch_mode_guard_missing")

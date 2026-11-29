@@ -13,6 +13,7 @@ import {
   isGoogleSyncRecoveryStage,
   isScheduleFeaturesRecoveryStage,
   readAuditEntries,
+  registerE2eCalendar,
 } from "./e2e_mcp_server.mjs";
 
 
@@ -69,6 +70,7 @@ export const COMMANDS = Object.freeze([
   "deploy-and-all-http-smoke",
   "deploy-and-watch-shared-smoke",
   "deploy-and-google-calendar-check",
+  "deploy-and-register-calendar",
   "deploy-and-google-sync-recovery",
   "deploy-and-discord-delta-recovery",
   "deploy-and-google-discord-smoke",
@@ -696,6 +698,21 @@ export async function runGoogleCalendarCheck(callTool, runId, options = {}) {
   const status = await requireTool(callTool, "read_status", { run_id: runId });
   if (status.worker_version?.tag !== runId || status.worker_version?.id_sha256 !== deployed.version_sha256) {
     throw new E2eWorkflowError("google_sync_version_mismatch");
+  }
+  return result;
+}
+
+
+export async function runDeployAndRegisterCalendar(callTool, runId, options = {}) {
+  const deployed = await requireTool(callTool, "deploy_e2e", {
+    run_id: runId, confirmation: `deploy:ie-event-bot-e2e:${runId}`,
+  });
+  if (deployed.version_verified !== true || !/^[0-9a-f]{64}$/.test(deployed.version_sha256 ?? "")) {
+    throw new E2eWorkflowError("calendar_registration_version_unverified");
+  }
+  const result = await (options.registerImpl ?? registerE2eCalendar)(runId, deployed.version_sha256);
+  if (!result.ok) {
+    throw new E2eWorkflowError(result.error ?? "calendar_registration_failed");
   }
   return result;
 }
@@ -1595,8 +1612,8 @@ export function e2eCallOptions(name, args) {
 }
 
 
-async function withE2eClient(callback) {
-  const server = createE2eMcpServer();
+async function withE2eClient(callback, options = {}) {
+  const server = createE2eMcpServer(options);
   const client = new Client({ name: "ie-event-bot-e2e-workflow", version: "1.0.0" });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
   await Promise.all([client.connect(clientTransport), server.connect(serverTransport)]);
@@ -1632,6 +1649,10 @@ async function runCommand(command, runId) {
     }
     if (command === "deploy-and-google-calendar-check") {
       await runGoogleCalendarCheck(callTool, runId);
+      return;
+    }
+    if (command === "deploy-and-register-calendar") {
+      await runDeployAndRegisterCalendar(callTool, runId);
       return;
     }
     if (command === "deploy-and-watch-shared-smoke") {
@@ -1796,7 +1817,7 @@ async function runCommand(command, runId) {
       return;
     }
     throw new E2eWorkflowError("command_invalid");
-  });
+  }, { keepDeployVars: command === "deploy-and-register-calendar" });
 }
 
 

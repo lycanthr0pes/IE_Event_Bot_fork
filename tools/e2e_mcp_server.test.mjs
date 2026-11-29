@@ -16,6 +16,7 @@ import {
   deploymentEnvironment,
   loadE2eEnvironment,
   readAuditEntries,
+  registerE2eCalendar,
 } from "./e2e_mcp_server.mjs";
 
 
@@ -524,6 +525,7 @@ test("Wrangler deployへ検証対象run IDだけをversion tagとして渡す", 
   assert.deepEqual(result, { ok: true, status: 0, error: null });
   assert.equal(invocation.command, "npm");
   assert.deepEqual(invocation.args.slice(-2), ["--tag", RUN_ID]);
+  assert.equal(invocation.args.includes("--keep-vars"), false);
   assert.equal(invocation.options.shell, false);
   assert.equal(invocation.options.env.CLOUDFLARE_ACCOUNT_ID, ENV.CLOUDFLARE_ACCOUNT_ID);
   assert.equal(invocation.options.env.CLOUDFLARE_API_TOKEN, ENV.CLOUDFLARE_API_TOKEN);
@@ -531,6 +533,54 @@ test("Wrangler deployへ検証対象run IDだけをversion tagとして渡す", 
   assert.equal(invocation.options.env.WRANGLER_WRITE_LOGS, "false");
   assert.equal(invocation.options.env.WRANGLER_SEND_METRICS, "false");
   assert.deepEqual(invocation.options.stdio, ["ignore", "pipe", "pipe"]);
+  await deployDedicatedWorker(loadE2eEnvironment(ENV), RUN_ID, spawnImpl, { keepVars: true });
+  assert.equal(invocation.args.includes("--keep-vars"), true);
+});
+
+
+test("カレンダー登録は固定のE2E Workerに認証と版を渡す", async () => {
+  const versionSha256 = "a".repeat(64);
+  const calls = [];
+  const audit = [];
+  const result = await registerE2eCalendar(RUN_ID, versionSha256, {
+    env: ENV,
+    fetchImpl: async (url, options) => {
+      calls.push({ url, options });
+      return Response.json({ ok: true, run_id: RUN_ID, command: "calendar" });
+    },
+    auditImpl: async (entry) => audit.push(entry),
+  });
+
+  assert.deepEqual(result, { ok: true, status: 200, error: null });
+  assert.equal(calls.length, 1);
+  const [{ url, options }] = calls;
+  assert.equal(url, `${ENV.E2E_WORKER_URL}/admin/e2e/calendar/register`);
+  assert.equal(options.method, "POST");
+  assert.equal(options.redirect, "error");
+  assert.equal(options.headers.Authorization, `Bearer ${ENV.INTERNAL_API_TOKEN}`);
+  assert.equal(options.headers["X-E2E-Run-ID"], RUN_ID);
+  assert.equal(options.headers["X-E2E-Version-Tag"], RUN_ID);
+  assert.equal(options.headers["X-E2E-Version-ID-SHA256"], versionSha256);
+  assert.deepEqual(audit.map(({ tool, phase }) => [tool, phase]), [
+    ["register_calendar", "start"],
+    ["register_calendar", "finish"],
+  ]);
+  assert.equal(JSON.stringify(audit).includes(ENV.INTERNAL_API_TOKEN), false);
+});
+
+
+test("カレンダー登録の失敗はHTTPステータスだけを記録する", async () => {
+  const versionSha256 = "a".repeat(64);
+  const audit = [];
+  const result = await registerE2eCalendar(RUN_ID, versionSha256, {
+    env: ENV,
+    fetchImpl: async () => Response.json({
+      error: "calendar_registration_discord_rejected", discord_status: 401, details: "private_discord_token",
+    }, { status: 502 }),
+    auditImpl: async (entry) => audit.push(entry),
+  });
+  assert.deepEqual(result, { ok: false, status: 502, error: "calendar_registration_discord_http_401" });
+  assert.equal(JSON.stringify(audit).includes("private_discord_token"), false);
 });
 
 
