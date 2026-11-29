@@ -65,7 +65,7 @@ def _https_origin(url: str) -> str:
 async def _discord_json(method: str, path: str, headers: dict[str, str], payload: dict | None = None) -> tuple[int, object]:
     response = await fetch(
         f"{_DISCORD_API_BASE}{path}", method=method, headers=headers, redirect="manual",
-        **({"body": json.dumps(payload)} if payload is not None else {}),
+        body=json.dumps(payload) if payload is not None else None,
     )
     # エラー応答本文は登録結果に含めない。
     return response.status, await response.json() if response.status in (200, 201) else None

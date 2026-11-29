@@ -84,7 +84,7 @@ def test_registers_calendar_for_the_configured_guild(worker, monkeypatch, discor
     assert app_options["method"] == "GET"
     assert app_options["redirect"] == "manual"
     assert app_options["headers"]["Authorization"] == "Bot test-bot-token"
-    assert "body" not in app_options
+    assert app_options.get("body") is None
     assert url == f"https://discord.com/api/v10/applications/{APPLICATION_ID}/guilds/{GUILD_ID}/commands"
     assert options["method"] == "POST"
     assert options["redirect"] == "manual"
