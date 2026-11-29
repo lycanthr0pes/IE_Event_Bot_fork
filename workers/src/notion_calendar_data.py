@@ -46,7 +46,7 @@ async def _database_pages(env, database_id: str) -> AsyncIterator[dict]:
     cursors: set[str] = set()
     while True:
         try:
-            response = await fetch(url, method="POST", headers=headers, body=json.dumps(query), redirect="error")
+            response = await fetch(url, method="POST", headers=headers, body=json.dumps(query), redirect="manual")
             if int(response.status) != 200:
                 raise CalendarReadError("notion_calendar_api_failed")
             payload = json.loads(await response.text())

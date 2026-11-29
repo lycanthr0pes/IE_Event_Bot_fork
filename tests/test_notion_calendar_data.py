@@ -89,7 +89,7 @@ def test_lists_only_active_rows_belonging_to_external_database(monkeypatch, env)
     assert [json.loads(options["body"]) for _, options in requests] == [
         {"page_size": 100}, {"page_size": 100, "start_cursor": "next"},
     ]
-    assert requests[0][1]["method"] == "POST" and requests[0][1]["redirect"] == "error"
+    assert requests[0][1]["method"] == "POST" and requests[0][1]["redirect"] == "manual"
     assert requests[0][1]["headers"]["Notion-Version"] == "2022-06-28"
 
 
