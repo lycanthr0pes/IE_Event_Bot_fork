@@ -3,6 +3,9 @@
 Discord / Google カレンダー / Notion のイベント情報を同期する Cloudflare Workers (Python) プロジェクトです。  
 Google Calendar webhook と Discord Bot を入口にして、差分同期、通知、watch 維持、定期メンテナンスを Worker 側で実行します。
 
+- [アプリケーションの利用規約](docs/TERMS.md)
+- [アプリケーションのプライバシーポリシー](docs/PRIVACY.md)
+
 ## 1. 機能
 
 ### 1.1 コア同期
