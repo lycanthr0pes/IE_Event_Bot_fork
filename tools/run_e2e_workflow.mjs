@@ -14,6 +14,7 @@ import {
   isScheduleFeaturesRecoveryStage,
   readAuditEntries,
   registerE2eCalendar,
+  requestHistoryBackfill,
 } from "./e2e_mcp_server.mjs";
 
 
@@ -75,6 +76,7 @@ export const COMMANDS = Object.freeze([
   "deploy-and-discord-delta-recovery",
   "deploy-and-google-discord-smoke",
   "deploy-and-google-notion-smoke",
+  "deploy-and-history-backfill-smoke",
   "deploy-and-qa-notification-smoke",
   "deploy-and-jobs-list-retry-smoke",
   "deploy-and-jobs-kv-retry-smoke",
@@ -715,6 +717,54 @@ export async function runDeployAndRegisterCalendar(callTool, runId, options = {}
     throw new E2eWorkflowError(result.error ?? "calendar_registration_failed");
   }
   return result;
+}
+
+
+export async function runDeployAndHistoryBackfillSmoke(callTool, runId, options = {}) {
+  await runPreflight(callTool, runId, options.preflight);
+  const deployed = await requireTool(callTool, "deploy_e2e", {
+    run_id: runId, confirmation: `deploy:ie-event-bot-e2e:${runId}`,
+  });
+  const version = deployed.version_sha256 ?? "";
+  if (deployed.version_verified !== true || !/^[0-9a-f]{64}$/.test(version)) {
+    throw new E2eWorkflowError("history_backfill_version_unverified");
+  }
+  const ready = (await runPreflight(callTool, runId, options.preflight)).e2e_status;
+  if (ready?.worker_version?.tag !== runId || ready.worker_version.id_sha256 !== version
+      || ready.scenario_routes_enabled?.history_backfill !== true) {
+    throw new E2eWorkflowError("history_backfill_worker_not_ready");
+  }
+
+  const request = options.requestImpl ?? requestHistoryBackfill;
+  let result;
+  let cleanup;
+  try {
+    result = await request(runId, version);
+  } finally {
+    cleanup = await request(runId, version, true);
+  }
+  if (!result.ok) {
+    throw new E2eWorkflowError(result.error ?? "history_backfill_failed");
+  }
+  if (!cleanup.ok) {
+    throw new E2eWorkflowError(cleanup.error ?? "history_backfill_cleanup_failed");
+  }
+  return result;
+}
+
+
+async function cleanupHistoryBackfillFromAudit(entries, runId) {
+  const start = entries.find((entry) => entry.run_id === runId && entry.target === "history_backfill"
+    && entry.tool === "trigger_sync" && entry.phase === "start");
+  const cleaned = entries.some((entry) => entry.run_id === runId && entry.target === "history_backfill"
+    && entry.tool === "cleanup_run" && entry.phase === "finish" && entry.ok);
+  if (!start || cleaned) return;
+  for (let attempt = 1; attempt <= CLEANUP_ATTEMPTS; attempt += 1) {
+    const result = await requestHistoryBackfill(runId, start.version_sha256, true);
+    if (result.ok) return;
+    if (attempt < CLEANUP_ATTEMPTS) await sleep(CLEANUP_DELAY_MS);
+  }
+  throw new E2eWorkflowError("history_backfill_cleanup_failed");
 }
 
 
@@ -1749,6 +1799,11 @@ async function runCommand(command, runId) {
       await runDeployAndGoogleNotionSmoke(callTool, runId);
       return;
     }
+    if (command === "deploy-and-history-backfill-smoke") {
+      const result = await runDeployAndHistoryBackfillSmoke(callTool, runId);
+      console.log(JSON.stringify({ history_backfill: result.counts, cleanup_verified: true }));
+      return;
+    }
     if (command === "deploy-and-google-discord-smoke") {
       await runDeployAndGoogleDiscordSmoke(callTool, runId);
       return;
@@ -1808,6 +1863,7 @@ async function runCommand(command, runId) {
       } catch {
         throw new E2eWorkflowError("audit_read_failed");
       }
+      await cleanupHistoryBackfillFromAudit(entries, runId);
       const services = touchedServicesFromAudit(entries, runId);
       const result = await cleanupServices(callTool, runId, services);
       if (!result.ok) {

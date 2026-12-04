@@ -44,6 +44,7 @@ on:
           - deploy-and-discord-delta-recovery
           - deploy-and-google-discord-smoke
           - deploy-and-google-notion-smoke
+          - deploy-and-history-backfill-smoke
           - deploy-and-qa-notification-smoke
           - deploy-and-jobs-list-retry-smoke
           - deploy-and-jobs-kv-retry-smoke
@@ -300,6 +301,7 @@ jobs:
           inputs.mode == 'deploy-and-discord-delta-recovery' ||
           inputs.mode == 'deploy-and-google-discord-smoke' ||
           inputs.mode == 'deploy-and-google-notion-smoke' ||
+          inputs.mode == 'deploy-and-history-backfill-smoke' ||
           inputs.mode == 'deploy-and-qa-notification-smoke' ||
           inputs.mode == 'deploy-and-jobs-list-retry-smoke' ||
           inputs.mode == 'deploy-and-jobs-kv-retry-smoke' ||
@@ -353,6 +355,7 @@ jobs:
           inputs.mode == 'deploy-and-discord-delta-recovery' ||
           inputs.mode == 'deploy-and-google-discord-smoke' ||
           inputs.mode == 'deploy-and-google-notion-smoke' ||
+          inputs.mode == 'deploy-and-history-backfill-smoke' ||
           inputs.mode == 'deploy-and-qa-notification-smoke' ||
           inputs.mode == 'deploy-and-jobs-list-retry-smoke' ||
           inputs.mode == 'deploy-and-jobs-kv-retry-smoke' ||
