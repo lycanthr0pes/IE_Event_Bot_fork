@@ -98,6 +98,8 @@ _GOOGLE_DISCORD_SYNC_PATH = "/admin/e2e/google-discord-sync"
 _GOOGLE_DISCORD_CLEANUP_PATH = "/admin/e2e/google-discord-sync/cleanup"
 _GOOGLE_NOTION_SYNC_PATH = "/admin/e2e/google-notion-sync"
 _GOOGLE_NOTION_CLEANUP_PATH = "/admin/e2e/google-notion-sync/cleanup"
+_HISTORY_BACKFILL_PATH = "/admin/e2e/history-backfill"
+_HISTORY_BACKFILL_CLEANUP_PATH = "/admin/e2e/history-backfill/cleanup"
 _DISCORD_GOOGLE_SYNC_PATH = "/admin/e2e/discord-google-sync"
 _DISCORD_GOOGLE_CLEANUP_PATH = "/admin/e2e/discord-google-sync/cleanup"
 _DISCORD_DELTA_PATH = "/admin/e2e/discord-delta-sync"
@@ -290,6 +292,10 @@ def _matches_worker_version(env, request, run_id: str) -> bool:
         and _FINGERPRINT_PATTERN.fullmatch(version_id) is not None
         and worker_version.get("id_sha256") == version_id
     )
+
+
+def _e2e_history_backfill_enabled(env) -> bool:
+    return str(getattr(env, "E2E_HISTORY_BACKFILL_ENABLED", "false")).lower() == "true"
 
 
 def _watch_summary(value) -> dict:
@@ -553,6 +559,7 @@ class Default(ApplicationDefault):
             _DISCORD_DELTA_PREPARE_PATH, _DISCORD_DELTA_RESUME_PATH,
             _DISCORD_DELTA_ADVANCE_PATH,
         )
+        history_backfill_route = path in (_HISTORY_BACKFILL_PATH, _HISTORY_BACKFILL_CLEANUP_PATH)
         sync_fault_route = path in _SYNC_FAULT_PHASES
         http_enabled = str(getattr(self.env, "E2E_ALL_HTTP_ENABLED", "false")).lower() == "true"
         google_sync_route = path in _GOOGLE_SYNC_PHASES and (path != "/sync/all" or http_enabled)
@@ -602,6 +609,7 @@ class Default(ApplicationDefault):
                 google_route,
                 google_discord_route,
                 google_notion_route,
+                history_backfill_route,
                 discord_google_route,
                 discord_notion_route,
                 discord_delta_route,
@@ -629,6 +637,8 @@ class Default(ApplicationDefault):
         if google_discord_route and not _e2e_google_discord_sync_enabled(self.env):
             return _json_response({"ok": False, "error": "not_found"}, status=404)
         if google_notion_route and not _e2e_google_notion_sync_enabled(self.env):
+            return _json_response({"ok": False, "error": "not_found"}, status=404)
+        if history_backfill_route and not _e2e_history_backfill_enabled(self.env):
             return _json_response({"ok": False, "error": "not_found"}, status=404)
         if discord_google_route and not _e2e_discord_google_sync_enabled(self.env):
             return _json_response({"ok": False, "error": "not_found"}, status=404)
@@ -766,6 +776,7 @@ class Default(ApplicationDefault):
                     },
                     "scenario_routes_enabled": {
                         "schedule_features": str(getattr(self.env, "E2E_SCHEDULE_FEATURES_ENABLED", "false")).lower() == "true",
+                        "history_backfill": _e2e_history_backfill_enabled(self.env),
                         "discord_state": bool(str(getattr(self.env, "E2E_STATE_SCOPE", "") or "").strip()),
                         "discord_google": _e2e_discord_google_sync_enabled(self.env),
                         "google_discord": _e2e_google_discord_sync_enabled(self.env),
@@ -831,6 +842,10 @@ class Default(ApplicationDefault):
             return _json_response({"ok": False, "error": "invalid_run_id"}, status=400)
         expected_version = request.headers.get("X-E2E-Version-Tag")
         expected_version_id = request.headers.get("X-E2E-Version-ID-SHA256")
+        if history_backfill_route and (
+            path == _HISTORY_BACKFILL_PATH or expected_version is not None or expected_version_id is not None
+        ) and not _matches_worker_version(self.env, request, run_id):
+            return _json_response({"ok": False, "error": "worker_version_mismatch"}, status=409)
         if (path in _QA_NORMAL_PHASES or path in _REMINDER_NORMAL_PHASES or path in _CLEANUP_NORMAL_PHASES) and (
             expected_version != run_id or _worker_version_summary(self.env).get("tag") != run_id
         ):
@@ -979,6 +994,8 @@ class Default(ApplicationDefault):
             lock_source = "e2e-google-discord-sync"
         elif google_notion_route:
             lock_source = "e2e-google-notion-sync"
+        elif history_backfill_route:
+            lock_source = "e2e-history-backfill"
         elif discord_google_route:
             lock_source = "e2e-discord-google-sync"
         elif discord_delta_route:
@@ -1016,10 +1033,17 @@ class Default(ApplicationDefault):
                 status=409 if lock.get("locked") else 503,
             )
         lock_owner = lock.get("owner")
-        if (discord_state_route or discord_kv_route or discord_batch_route) and not lock_owner:
+        if (discord_state_route or discord_kv_route or discord_batch_route or history_backfill_route) and not lock_owner:
             return _json_response({"ok": False, "error": "sync_coordinator_required"}, status=503)
         try:
-            if discord_batch_route:
+            if history_backfill_route:
+                from e2e.e2e_history_backfill import run_history_backfill
+
+                result = await run_history_backfill(
+                    self.env, state, run_id, cleanup=path == _HISTORY_BACKFILL_CLEANUP_PATH,
+                )
+                result["run_id"] = run_id
+            elif discord_batch_route:
                 result = await run_discord_batch_probe(
                     self.env, state, run_id,
                     (_DISCORD_BATCH_PHASES | _DISCORD_BATCH_GOOGLE_PHASES | _DISCORD_BATCH_NOTIFICATION_PHASES)[path],

@@ -32,6 +32,7 @@ const AUDIT_ROOT = resolve(REPO_ROOT, "test-results");
 const AUDIT_DIR = resolve(AUDIT_ROOT, "e2e-mcp");
 const CALENDAR_REGISTER_ROUTE = "/admin/e2e/calendar/register";
 const CALENDAR_REGISTER_TOOL = "register_calendar";
+const HISTORY_BACKFILL_ROUTE = "/admin/e2e/history-backfill";
 const CALENDAR_REGISTER_ERRORS = new Set([
   "calendar_registration_application_id_invalid",
   "calendar_registration_guild_id_invalid",
@@ -642,8 +643,9 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
     headers["X-E2E-Run-ID"] = runId;
   }
   const scheduleFeatures = route.startsWith(`${SCENARIO_ROUTES.schedule_features}/`);
-  if (method === "POST" && (scheduleFeatures || route === CALENDAR_REGISTER_ROUTE || route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
-      !route.endsWith("/cleanup")) {
+  const historyBackfill = route === HISTORY_BACKFILL_ROUTE || route === `${HISTORY_BACKFILL_ROUTE}/cleanup`;
+  if (method === "POST" && (historyBackfill || ((scheduleFeatures || route === CALENDAR_REGISTER_ROUTE || route === "/sync/all" || route.startsWith("/admin/e2e/qa-normal/") || route.startsWith("/admin/e2e/reminder-normal/") || route.startsWith("/admin/e2e/notion-cleanup-normal/") || [SCENARIO_ROUTES.discord_delta, SCENARIO_ROUTES.discord_state, SCENARIO_ROUTES.discord_kv, SCENARIO_ROUTES.discord_batch, SCENARIO_ROUTES.discord_batch_google, SCENARIO_ROUTES.discord_batch_notification, SCENARIO_ROUTES.sync_lock, SCENARIO_ROUTES.sync_faults, SCENARIO_ROUTES.google_sync].some((prefix) => route.startsWith(prefix))) &&
+      !route.endsWith("/cleanup")))) {
     headers["X-E2E-Version-Tag"] = runId;
     if (versionSha256) {
       headers["X-E2E-Version-ID-SHA256"] = versionSha256;
@@ -657,7 +659,7 @@ async function workerRequest(config, route, method, runId, fetchImpl, versionSha
       headers,
       redirect: "error",
       signal: AbortSignal.timeout(
-        scheduleFeatures ? SCHEDULE_FEATURES_TIMEOUT_MS
+        scheduleFeatures || historyBackfill ? SCHEDULE_FEATURES_TIMEOUT_MS
           : method === "POST" &&
             (route === "/sync/all" || ["", "/full", "/notion-query", "/notion-create", "/notion-writeback", "/boundary", "/matrix", "/all", "/http", "/watch", "/watch/trigger", "/advance", "/verify", "/cleanup"].some(suffix => route === `${SCENARIO_ROUTES.google_sync}${suffix}`))
             ? GOOGLE_SYNC_TIMEOUT_MS : WORKER_TIMEOUT_MS,
@@ -873,6 +875,9 @@ function sanitizeStatus(response) {
   for (const scenario of Object.keys(SCENARIO_ROUTES)) {
     scenarios[scenario] = sanitizeManifest(rawScenarios[scenario]);
   }
+  if (Object.hasOwn(rawScenarios, "history_backfill")) {
+    scenarios.history_backfill = sanitizeManifest(rawScenarios.history_backfill);
+  }
 
   const googleAuth =
     payload.google_auth && typeof payload.google_auth === "object" ? payload.google_auth : {};
@@ -930,7 +935,7 @@ function sanitizeStatus(response) {
       Object.keys(SERVICE_ROUTES).map((service) => [service, rawRoutes[service] === true]),
     ),
     scenario_routes_enabled: Object.fromEntries(
-      Object.keys(SCENARIO_ROUTES).map((scenario) => [
+      [...Object.keys(SCENARIO_ROUTES), ...(Object.hasOwn(rawScenarioRoutes, "history_backfill") ? ["history_backfill"] : [])].map((scenario) => [
         scenario,
         rawScenarioRoutes[scenario] === true,
       ]),
@@ -1214,6 +1219,10 @@ function operationRoute(tool, target, syncPhase = "run") {
   if (tool === "seed_fixture") {
     return SERVICE_ROUTES[target] ?? null;
   }
+  if (target === "history_backfill") {
+    if (tool === "trigger_sync") return HISTORY_BACKFILL_ROUTE;
+    if (tool === "cleanup_run") return `${HISTORY_BACKFILL_ROUTE}/cleanup`;
+  }
   if (tool === "cleanup_run") {
     return CLEANUP_ROUTES[target] ?? null;
   }
@@ -1312,7 +1321,7 @@ function buildRunManifest(runId, status, audit, repository, config) {
     .sort();
   const cleanup = {};
   for (const operation of finished) {
-    if (operation.tool === "cleanup_run" && Object.hasOwn(CLEANUP_ROUTES, operation.target)) {
+    if (operation.tool === "cleanup_run" && (Object.hasOwn(CLEANUP_ROUTES, operation.target) || operation.target === "history_backfill")) {
       cleanup[operation.target] = {
         ok: operation.ok,
         status: operation.status,
@@ -1414,6 +1423,33 @@ export async function registerE2eCalendar(runId, versionSha256, options = {}) {
 }
 
 
+export async function requestHistoryBackfill(runId, versionSha256, cleanup = false, options = {}) {
+  if (!RUN_ID_PATTERN.test(runId) || !/^[0-9a-f]{64}$/.test(versionSha256)) {
+    return { ok: false, status: 0, error: "history_backfill_version_invalid" };
+  }
+  const config = loadE2eEnvironment(options.env);
+  const fetchImpl = options.fetchImpl ?? globalThis.fetch;
+  const auditImpl = options.auditImpl ?? appendAuditEntry;
+  const route = cleanup ? `${HISTORY_BACKFILL_ROUTE}/cleanup` : HISTORY_BACKFILL_ROUTE;
+  return await runAudited(
+    auditImpl,
+    { run_id: runId, tool: cleanup ? "cleanup_run" : "trigger_sync", target: "history_backfill", version_sha256: versionSha256 },
+    async () => {
+      const response = await workerRequest(config, route, "POST", runId, fetchImpl, versionSha256);
+      const { payload, status } = response;
+      const counts = { restored: 1, created: 1, repeat_created: 0, repeat_restored: 0 };
+      if (response.ok && payload.ok === true && payload.run_id === runId && payload.dirty === false
+          && payload.cleanup_ok === true && (cleanup || Object.entries(counts).every(([key, count]) => payload[key] === count))) {
+        return { ok: true, status, error: null, ...(cleanup ? {} : { counts }) };
+      }
+      const error = /^history_[a-z0-9_]{1,64}$/.test(response.error ?? "")
+        ? response.error : `history_backfill_worker_http_${status}`;
+      return { ok: false, status, error };
+    },
+  );
+}
+
+
 export function createE2eMcpServer(options = {}) {
   const env = options.env ?? process.env;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
@@ -1466,7 +1502,7 @@ export function createE2eMcpServer(options = {}) {
         unowned_writes_blocked: status.orchestrated_writes_enabled === false,
         routes: Object.values(status.routes_enabled).every((enabled) => enabled === true),
         scenario_routes: Object.entries(status.scenario_routes_enabled).every(
-          ([name, enabled]) => ["google_sync", "schedule_features", "sync_faults", "sync_lock", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification"].includes(name) || enabled === true,
+          ([name, enabled]) => ["google_sync", "schedule_features", "sync_faults", "sync_lock", "discord_state", "discord_kv", "discord_batch", "discord_batch_google", "discord_batch_notification", "history_backfill"].includes(name) || enabled === true,
         ),
         required_envs: REQUIRED_ENV_KEYS.every((key) => status.required_envs[key] === true),
         google_auth:
